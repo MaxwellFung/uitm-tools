@@ -9,3 +9,4 @@ website.auth
 __pycache__/
 .venv/
 .DS_Store
+github.token

@@ -1,6 +1,6 @@
 # Run in 64-bit Windows PowerShell as administrator on the AutoCount host.
 [CmdletBinding()]
-param([ValidatePattern('^[a-z0-9-]+[.]duckdns[.]org$')][string]$Domain='uitm-tools.duckdns.org',
+param([switch]$PrivateRepo,[ValidatePattern('^[a-z0-9-]+[.]duckdns[.]org$')][string]$Domain='uitm-tools.duckdns.org',
       [ipaddress]$Address='192.168.1.13')
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
@@ -23,6 +23,10 @@ if($found.Count){
  if($found.Count -ne 2 -or !(Test-Path "$homeDir\keys.json")){throw 'Incomplete installation. See Recovery.txt. No tasks changed.'}
  foreach($t in $found){
   if($t.Principal.UserId -ne (Get-LocalUser readonly).SID.Value -and $t.Principal.UserId -notmatch '(^|\\)readonly$' -or $t.Actions[0].Execute -notin @($python,$proxy)){throw 'Unexpected task identity or executable. No changes made.'}
+ }
+ if(!(Test-Path "$homeDir\before-deploy.py") -or $PrivateRepo -or (Get-FileHash "$homeDir\start.py").Hash -ne (Get-FileHash "$src\deploy.py").Hash){
+    & "$src\Enable-Deploy.ps1" -PrivateRepo:$PrivateRepo
+    return
  }
  Write-Host 'Restarting the two existing UITM tasks. Passwords and SQL configuration stay unchanged.'
  foreach($t in $found){if($t.State -eq 'Running'){Stop-ScheduledTask -InputObject $t}}
@@ -95,7 +99,7 @@ try {
  if(!(Get-NetFirewallRule -DisplayName 'UITM Trusted HTTPS' -ErrorAction SilentlyContinue)){
     New-NetFirewallRule -DisplayName 'UITM Trusted HTTPS' -Direction Inbound -Action Allow -Protocol TCP -Program $proxy -LocalPort 8443 -LocalAddress $Address.IPAddressToString -RemoteAddress '192.168.1.0/24' | Out-Null
  }
- & "$src\Install.ps1" -Domain $Domain
+ & "$src\Install.ps1" -Domain $Domain -PrivateRepo:$PrivateRepo
 } finally {
  Remove-Item -LiteralPath $temp.FullName -Recurse -Force
 }

@@ -1,4 +1,4 @@
-param([ValidatePattern('^[a-z0-9-]+[.]duckdns[.]org$')][string]$Domain='uitm-tools.duckdns.org')
+param([switch]$PrivateRepo,[ValidatePattern('^[a-z0-9-]+[.]duckdns[.]org$')][string]$Domain='uitm-tools.duckdns.org')
 & {
 $ErrorActionPreference='Stop'
 $account="$env:COMPUTERNAME\readonly"
@@ -75,17 +75,23 @@ site.api.uvicorn.run(site.app,host='127.0.0.1',port=8766,access_log=False,proxy_
  throw
 }
 Write-Host "Tasks installed. Checking SQL forecast and HTTPS..."
+$verified=$false
 for($i=0;$i -lt 15;$i++){
  Start-Sleep -Seconds 3
  try {
    $result=Invoke-RestMethod -Uri 'http://127.0.0.1:8766/health' -TimeoutSec 10
    $online=Invoke-RestMethod -Uri "https://${Domain}:8443/health" -TimeoutSec 5
    if($online.api -eq 'running' -and $result.api -eq 'running'){
+      $verified=$true
       Write-Host "PASS: Website and HTTPS are up. Sign in to test the forecast." -ForegroundColor Green
       Write-Host "New invoice key saved in $root\keys.json. Do not share this file."
-      return
+      break
    }
  }catch{ $why=$_.Exception.Message }
+}
+if($verified){
+ & "$PSScriptRoot\Enable-Deploy.ps1" -PrivateRepo:$PrivateRepo
+ return
 }
 Get-ScheduledTask -TaskName $names | Format-Table TaskName,State
 Write-Warning "Tasks registered but verification failed. $why"

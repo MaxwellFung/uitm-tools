@@ -2,6 +2,37 @@
 
 Live restock forecasts for the UITM Windows installation. The server uses the existing AutoCount invoice runtime and read-only SQL reporting views. Caddy handles HTTPS.
 
+## Continuous delivery
+
+Run Bootstrap.ps1 once as Administrator from this checkout on DB-SERVER to enable deployment.
+This updates the existing forecast task's launcher. The site restarts briefly and sessions end.
+No additional inbound firewall rule, GitHub runner or administrator credentials on GitHub are required.
+When using a private repo add -PrivateRepo. Enter a fine-grained, repository-only GitHub token
+with read access to Actions and Contents at the masked prompt. It stays in the restricted
+Uptime directory. Repeat with a replacement token before expiration. Without repository access
+the server retains the installed version. A token is optional for a public repository.
+
+Develop on the Mac, commit and push to main. GitHub Actions runs the Windows checks. The
+server polls GitHub every three minutes and requires a successful push run for the current
+main SHA. It downloads that exact archive, extracts only the fixed list in deploy.py, and
+starts a temporary candidate on 127.0.0.1 port 18766. The candidate verifies SQL access,
+builds a usable forecast and answers a local HTTP probe. Only then does the supervisor
+restart the live app on port 8766. A failed preflight leaves the old app up, and failed
+startup restores the previous version. A rejected revision is skipped until a new commit.
+The supervisor keeps one previous release. This is a brief restart, not a zero-downtime switch.
+
+Check /health/version for the active SHA and see the releases/deploy.log file in the
+UITM Uptime folder for deployment activity. To roll back from your Mac, revert the bad
+commit and push the revert to main. To return to the original local application, run
+Enable-Deploy.ps1 -Disable on the server. This stops delivery until Bootstrap.ps1 runs again.
+
+**Scope and trust.** Only app Python, HTML, CSS, JS and the logo deploy automatically.
+Review SQL migrations, dependencies, HTTPS and installer changes separately on the server.
+Anyone able to merge to main can run application code under the Windows reader identity.
+Protect main, restrict write access, require review and keep the repository under your control.
+CI uses synthetic data. Changes requiring new packages or schema must be backward-compatible
+until those changes have been applied. The web password stays stable between releases.
+
 ## One-command setup or restart
 
 On DB-SERVER use an elevated 64-bit Windows PowerShell session. From this checkout run
@@ -16,8 +47,8 @@ already resolve the configured DuckDNS name to the fixed LAN address. The instal
 needs internet access for missing downloads and a Windows administrator with SQL setup
 rights for new reporting objects. Keep PowerShell execution within your organization’s policy.
 
-* If both UITM recovery tasks exist this restarts them, checks TLS and leaves the
-  installed code and secrets intact. It does not deploy a new app version.
+* Existing recovery installations activate the deployment supervisor on the first run.
+  Subsequent runs restart the tasks or upgrade the supervisor.
 * If the original UI runs in console windows, leave them open until prompted.
 * On a clean app install the script obtains Microsoft's signed ODBC MSI if needed,
   Python and hashed Windows wheels, Caddy with DuckDNS support, and the invoice API.
@@ -49,4 +80,4 @@ See [Recovery.txt](Recovery.txt) for diagnostics, rotation and rollback. A full 
 
 ## Tests
 
-Run `python -m unittest test_forecast` for the forecast math. The browser smoke test uses synthetic data and needs FastAPI, Uvicorn, Playwright and Chrome. Run `python test_web.py` on a development machine.
+Run `python -m unittest test_forecast` for the forecast math. The browser smoke test uses synthetic data and needs FastAPI, Uvicorn, Playwright and Chrome. Run `python smoke_web.py` on a development machine.
