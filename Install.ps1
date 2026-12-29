@@ -1,15 +1,15 @@
+param([ValidatePattern('^[a-z0-9-]+[.]duckdns[.]org$')][string]$Domain='uitm-tools.duckdns.org')
 & {
 $ErrorActionPreference='Stop'
 $account="$env:COMPUTERNAME\readonly"
 $root='C:\Program Files\UITM Uptime'
 $py='C:\AutoCount-Invoices\runtime\python.exe'
-$site='C:\Program Files\UITM Forecast\site_server.py'
 $caddy='C:\Caddy\caddy-duckdns.exe'
 $config='C:\Caddy\Caddyfile-duckdns'
 $names=@('UITM Forecast','UITM Caddy')
 if (!([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Open Windows PowerShell as administrator.' }
 if ($env:COMPUTERNAME -ne 'DB-SERVER') {throw 'Run on DB-SERVER.'}
-foreach($f in @($py,$site,$caddy,$config,'C:\AutoCount-Invoices\api.py')) {if(!(Test-Path -LiteralPath $f -PathType Leaf)){throw "Missing $f"}}
+foreach($f in @($py,$caddy,$config,'C:\AutoCount-Invoices\api.py')) {if(!(Test-Path -LiteralPath $f -PathType Leaf)){throw "Missing $f"}}
 if ((Get-Content $config -Raw) -notmatch 'DUCKDNS_API_TOKEN'){throw 'Unexpected Caddy configuration.'}
 $reader=Get-LocalUser readonly
 if (!$reader.Enabled -or (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object {$_.SID -eq $reader.SID})){throw 'Expected standard readonly user.'}
@@ -79,7 +79,7 @@ for($i=0;$i -lt 15;$i++){
  Start-Sleep -Seconds 3
  try {
    $result=Invoke-RestMethod -Uri 'http://127.0.0.1:8766/health' -TimeoutSec 10
-   $online=Invoke-RestMethod -Uri 'https://uitm-tools.duckdns.org:8443/health' -TimeoutSec 5
+   $online=Invoke-RestMethod -Uri "https://${Domain}:8443/health" -TimeoutSec 5
    if($online.api -eq 'running' -and $result.api -eq 'running'){
       Write-Host "PASS: Website and HTTPS are up. Sign in to test the forecast." -ForegroundColor Green
       Write-Host "New invoice key saved in $root\keys.json. Do not share this file."
