@@ -3,6 +3,7 @@ const $=id=>document.getElementById(id);
 let key='', data=null, col=11, dir=-1, seq=0;
 const fmt=new Intl.NumberFormat('en',{maximumFractionDigits:6});
 function signout(){
+ if(key)fetch('/api/logout',{method:'POST',headers:{Authorization:'Bearer '+key},keepalive:true,redirect:'error'}).catch(()=>{});
  seq++;data=null;key='';$('key').value='';$('rows').replaceChildren();$('head').replaceChildren();
  $('board').hidden=true;$('login').hidden=false;$('error').textContent='';$('search').value='';$('review').checked=false;
  $('key').focus();
@@ -45,7 +46,7 @@ async function request(format='json'){
  try{
  const res=await fetch('/api/forecast?'+args,{headers:{Authorization:'Bearer '+key},cache:'no-store',redirect:'error'});
  if(id!==seq)return;
- if(res.status===401){signout();$('error').textContent='Check the website key in the server window.';return}
+ if(res.status===401){signout();$('error').textContent='Session expired. Sign in again.';return}
  if(!res.ok)throw Error();
  if(exporting){
  const url=URL.createObjectURL(await res.blob()), a=document.createElement('a');a.href=url;
@@ -64,7 +65,21 @@ async function request(format='json'){
  $('stamp').textContent='Offline';$($('board').hidden?'error':'notice').textContent='Forecast unavailable. Check the SQL connection and refresh.';
  }
 }
-$('login').onsubmit=e=>{e.preventDefault();key=$('key').value.trim();$('key').value='';request()};
+$('login').onsubmit=async e=>{
+ e.preventDefault();
+ const input=$('key'), button=e.target.querySelector('button');
+ button.disabled=true;
+ $('error').textContent='';
+ try{
+  const pending=fetch('/api/login',{method:'POST',headers:{'X-Website-Password':input.value},redirect:'error',cache:'no-store'});
+  input.value='';
+  const res=await pending;
+  if(!res.ok){$('error').textContent=res.status===429?'Wait a minute before trying again.':'Check the website password.';return}
+  key=(await res.json()).token;
+  await request();
+ }catch{$('error').textContent='Cannot reach the website. Try again.'}
+ finally{button.disabled=false}
+};
 $('logout').onclick=signout;
 $('refresh').onclick=()=>request();
 $('months').onchange=()=>request();

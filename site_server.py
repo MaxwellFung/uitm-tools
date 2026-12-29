@@ -8,6 +8,8 @@ ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 sys.path.insert(1,r'C:\AutoCount-Invoices')
 import api
+from passwords import matches,verifier
+from collections import deque
 from fastapi import Depends, HTTPException, Query, Response, Request
 from fastapi.responses import FileResponse
 from forecast import calculate
@@ -18,9 +20,40 @@ app.title='UITM Forecast'
 webkey=secrets.token_urlsafe(24)
 lock=Lock()
 cache={}
+password_record = verifier(webkey)
+sessions = {}
+attempts = deque()
+login_lock = Lock()
+
+@app.post('/api/login')
+def login(request: Request):
+    supplied = request.headers.get('x-website-password','')
+    with login_lock:
+        now = monotonic()
+        while attempts and attempts[0] <= now-60:
+            attempts.popleft()
+        if len(attempts)>=12:
+            raise HTTPException(429,'Wait one minute')
+        if not 1<=len(supplied)<=256 or not matches(supplied,password_record):
+            attempts.append(now)
+            raise HTTPException(401,'Invalid password')
+        for token in list(sessions):
+            if sessions[token]<=now:
+                sessions.pop(token,None)
+        token=secrets.token_urlsafe(32)
+        sessions[token]=now+8*3600
+        return {'token':token}
+
 def authorize(request:Request):
-    if not secrets.compare_digest(request.headers.get('authorization','').encode(),b'Bearer '+webkey.encode()):
+    token=request.headers.get('authorization','').removeprefix('Bearer ')
+    if sessions.get(token,0)<=monotonic():
         raise HTTPException(401,'Sign in again')
+    return token
+
+@app.post('/api/logout')
+def logout(token=Depends(authorize)):
+    sessions.pop(token,None)
+    return Response(status_code=204)
 
 @app.middleware('http')
 async def headers(request,call_next):

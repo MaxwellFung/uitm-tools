@@ -17,7 +17,7 @@ if exist "C:\Program Files\UITM Forecast" (
  exit /b 1
 )
 mkdir "C:\Program Files\UITM Forecast" || exit /b 1
-for %%F in (app.css uitm-logo.png portal.js index.html forecast.py excel.py site_server.py stock.sql demand.sql setup_views.py Run.cmd) do copy /Y "%%F" "C:\Program Files\UITM Forecast\" >nul || exit /b 1
+for %%F in (passwords.py app.css uitm-logo.png portal.js index.html forecast.py excel.py site_server.py stock.sql demand.sql setup_views.py Run.cmd) do copy /Y "%%F" "C:\Program Files\UITM Forecast\" >nul || exit /b 1
 cd /d "C:\Program Files\UITM Forecast" || exit /b 1
 "C:\AutoCount-Invoices\runtime\python.exe" -B setup_views.py
 if errorlevel 1 echo Setup incomplete. See README.txt for retry instructions.

@@ -1,0 +1,11 @@
+*.zip
+*.env
+.env*
+keys.json
+website.auth
+*.key
+*.crt
+*.pem
+__pycache__/
+.venv/
+.DS_Store

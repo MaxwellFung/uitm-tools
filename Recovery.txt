@@ -1,0 +1,48 @@
+UITM uptime setup for DB-SERVER
+
+First rotate the exposed DuckDNS token in DuckDNS account settings. Keep the new
+one private. Leave the existing installation in place. Review Install.ps1 first.
+Run Enable-Recovery.cmd as administrator from the extracted folder.
+The PowerShell block creates two visible limited tasks and keeps using the
+existing readonly account. It does not modify SQL, network or power settings.
+While installing, enter the readonly password into Windows' credential dialog
+and the fresh token into the masked prompt. Stop both old consoles when asked.
+The old site stays offline during the switch. No changes to old code are needed.
+
+The invoice API key rotates once. Read it locally from the protected keys.json
+file as administrator. Website logins use a separate password verifier. To change
+the website password, use elevated PowerShell:
+C:\AutoCount-Invoices\runtime\python.exe -B 'C:\Program Files\UITM Uptime\passwords.py'
+Restart only the UITM Forecast task after changing the password.
+If script execution is restricted, use your organization's approved signing
+process. Do not change the machine-wide policy.
+
+Keys and dns.env are plaintext protected by Windows permissions for SYSTEM,
+Administrators and readonly. Do not share these files. The Windows task account
+password is registered through Task Scheduler. Update both tasks in Task
+Scheduler if the password changes. Check expiration with net user readonly.
+For a DuckDNS token change update dns.env as administrator, then restart UITM Caddy.
+
+Check tasks:
+Get-ScheduledTask -TaskName 'UITM Forecast','UITM Caddy' | Format-Table TaskName,State
+Get-Service 'MSSQL$A2006' | Format-Table Name,Status,StartType
+Test the website on a second device. During a maintenance window, verify the
+tasks after an approved reboot without signing in first. Do not reboot while
+AutoCount users are working. Reserve 192.168.1.13 on the router for DB-SERVER.
+If approved, disable automatic sleep while on AC using powercfg /change standby-timeout-ac 0
+and automatic hibernation on AC using powercfg /change hibernate-timeout-ac 0.
+Use a UPS and enable automatic power-on after AC loss in firmware.
+
+Troubleshooting:
+Use Task Scheduler > Task Scheduler Library > UITM Forecast / UITM Caddy.
+Check Last Run Result, task history, password expiry, batch logon rights and
+whether the network and SQL service are up. Only one listener per port is
+allowed. If needed disable a task before stopping it. It retries every 2 min.
+An application that is running but hung requires separate health monitoring.
+For maintenance restart: stop the affected task, then click Run.
+To roll back, disable, end and delete only those two tasks. Verify ports 8766
+and 8443 are free. Use the original Launch.cmd and start Caddy as readonly:
+C:\Caddy\caddy-duckdns.exe run --config C:\Caddy\Caddyfile-duckdns --adapter caddyfile --envfile "C:\Program Files\UITM Uptime\dns.env"
+For retry after failed registration, verify the two tasks are absent first.
+As Administrator rename the restricted UITM Uptime folder to UITM Uptime.old
+before installing again. Protect the old secrets until retired.
