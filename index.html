@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UITM · Stock forecast</title><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/portal.js"></script></head>
+<body><main>
+<form id="login"><img src="/assets/uitm-logo.png" width="144" alt="UITM"><h1>Stock forecast</h1>
+<label for="key">Website key</label><input id="key" type="password" required autocomplete="off" placeholder="Enter your key">
+<button class="primary">Sign in</button><div id="error" role="alert"></div></form>
+<section id="board" hidden>
+<header><img src="/assets/uitm-logo.png" alt="UITM" width="102"><h1>Stock forecast</h1>
+<span id="stamp"></span><button id="refresh">Refresh</button><button id="logout">Sign out</button></header>
+<section class="stock-dashboard">
+<div class="stock-heading"><div><h2>Restock recommendations</h2><div id="period"></div></div>
+<label class="stock-lookback-control">Lookback <input type="number" min="1" max="12" id="months" value="3"> months</label></div>
+<div class="stock-toolbar"><label class="stock-search"><input type="search" id="search" maxlength="120" aria-label="Search products" placeholder="Search catalogue or product…"></label>
+<label><input type="checkbox" id="review"> Needs review</label><span id="count" class="stock-count" role="status"></span>
+<button data-format="csv">Export CSV</button><button data-format="xlsx">Export Excel</button></div>
+<div class="stock-table-region"><table class="stock-table"><thead><tr class="stock-columns" id="head"></tr></thead><tbody id="rows"></tbody></table></div>
+<footer><div role="alert" id="notice"></div>Only WH11 offsets demand. COSG, LOAN and HQ are shown separately. Purchases use rounded-up demand from completed months in the product’s base unit. A dash means review is required.</footer>
+</section></section></main></body></html>
