@@ -5,7 +5,7 @@ one private. Leave the existing installation in place. Review Install.ps1 first.
 Run Enable-Recovery.cmd as administrator from the extracted folder.
 The PowerShell block creates two visible limited tasks and keeps using the
 existing readonly account. It does not modify SQL, network or power settings.
-While installing, enter the readonly password into Windows' credential dialog
+While installing, enter the readonly password at the masked terminal prompt
 and the fresh token into the masked prompt. Stop both old consoles when asked.
 The old site stays offline during the switch. No changes to old code are needed.
 

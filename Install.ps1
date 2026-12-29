@@ -17,8 +17,9 @@ if(Get-ScheduledTask -TaskName $names -ErrorAction SilentlyContinue){throw 'UITM
 if(Test-Path $root){throw 'Uptime folder already exists. See recovery notes.'}
 $files='site_server.py','forecast.py','passwords.py','excel.py','portal.js','app.css','index.html','uitm-logo.png'
 foreach($file in $files){if(!(Test-Path (Join-Path $PSScriptRoot $file))){throw 'Extract the entire ZIP first.'}}
-$cred=Get-Credential -UserName $account -Message "Enter the Windows password for $account"
-if(!$cred -or $cred.UserName -ne $account){throw 'Expected readonly credentials.'}
+$readerPassword=Read-Host "Windows password for $account (password only)" -AsSecureString
+if ($null -eq $readerPassword -or $readerPassword.Length -eq 0) {throw 'No Windows password entered. No changes made.'}
+$cred=[System.Management.Automation.PSCredential]::new($account,$readerPassword)
 $token=(New-Object System.Net.NetworkCredential('',(Read-Host 'Paste your NEW DuckDNS token' -AsSecureString))).Password.Trim()
 if($token -notmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'){throw 'Token format incorrect. Retry using right-click to paste.'}
 Write-Host 'Stop the two OLD console processes with Ctrl+C (website and Caddy). Leave SQL Server running.'
