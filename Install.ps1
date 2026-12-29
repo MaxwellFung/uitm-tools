@@ -20,8 +20,20 @@ foreach($file in $files){if(!(Test-Path (Join-Path $PSScriptRoot $file))){throw 
 $readerPassword=Read-Host "Windows password for $account (password only)" -AsSecureString
 if ($null -eq $readerPassword -or $readerPassword.Length -eq 0) {throw 'No Windows password entered. No changes made.'}
 $cred=[System.Management.Automation.PSCredential]::new($account,$readerPassword)
-$token=(New-Object System.Net.NetworkCredential('',(Read-Host 'Paste your NEW DuckDNS token' -AsSecureString))).Password.Trim()
-if($token -notmatch '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'){throw 'Token format incorrect. Retry using right-click to paste.'}
+# DuckDNS input
+while ($true) {
+    Write-Host 'In Edge on this Windows server, copy ONLY the DuckDNS token.'
+    $entry=Read-Host 'Press Enter to read the clipboard, or type the token here (hidden)' -AsSecureString
+    if ($null -eq $entry -or $entry.Length -eq 0) {
+        try { $token=([string](Get-Clipboard -Raw -ErrorAction Stop)).Trim() }
+        catch { $token='' }
+    } else {
+        $token=([System.Net.NetworkCredential]::new('', $entry)).Password.Trim()
+    }
+    if ($token -match '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$') {break}
+    Write-Warning 'No valid token found. Copy the 36 characters including hyphens and try again. Ctrl+C cancels.'
+}
+Write-Host 'Token format OK. You can now copy something else.'
 Write-Host 'Stop the two OLD console processes with Ctrl+C (website and Caddy). Leave SQL Server running.'
 [void](Read-Host 'Press Enter when both are stopped')
 if(Get-NetTCPConnection -State Listen -LocalPort 8443,8766 -ErrorAction SilentlyContinue){throw 'A port is still in use. No changes made.'}
