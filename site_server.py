@@ -72,11 +72,20 @@ def asset(name:str):
     return FileResponse(ROOT/name)
 
 def read(cur):
-    now=cur.execute('SELECT GETDATE()').fetchone()[0]
+    # The demand view omits partial months, so read the anchor from invoice headers.
+    now, latest = cur.execute("""
+        SELECT GETDATE(), MAX(DocDate)
+        FROM dbo.AppInvoiceHeaders_v1
+        WHERE UPPER(LTRIM(RTRIM(CONVERT(nvarchar(16), Cancelled))))
+              IN ('F','FALSE','0','N','NO')
+    """).fetchone()
+    if latest is None:
+        raise ValueError('No dated, non-cancelled invoices')
+    latest = latest.date() if isinstance(latest, datetime) else latest
     stock=cur.execute('SELECT ItemCode,label,base,Location,UOM,BalQty,factor,BaseRate FROM dbo.UITMForecastStock1').fetchall()
     sales=cur.execute('SELECT ItemCode,label,base,PeriodStart,UOM,units,factor,BaseRate,Unclear,mismatch FROM dbo.UITMForecastDemand1').fetchall()
     if not stock or not sales: raise ValueError('Missing stock or sales rows')
-    return stock,sales,now
+    return stock,sales,now,latest
 
 def snapshot():
     with lock:
@@ -95,8 +104,11 @@ def forecast(lookback:int=Query(3,ge=1,le=12),fmt:str=Query('json',pattern='^(js
     except Exception as exc:
         print('Forecast unavailable:',type(exc).__name__,flush=True)
         raise HTTPException(503,'Check SQL access and data.')
-    if fmt=='json':return data
-    rows=[r for r in data['rows'] if search.strip().lower() in ' '.join(r[:2]).lower() and (not review or r[-1])]
+    if fmt=='json':
+        data['issues']={r[0]:r[-1] for r in data['rows'] if r[-1]}
+        data['rows']=[r[:-1] for r in data['rows']]
+        return data
+    rows=[r[:-1] for r in data['rows'] if search.strip().lower() in ' '.join(r[:2]).lower() and (not review or r[-1])]
     if fmt=='xlsx':
         body=stock_xlsx(data['headers'],rows)
         mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let key='', data=null, col=11, dir=-1, seq=0;
+let key='', data=null, col=12, dir=-1, seq=0;
 const fmt=new Intl.NumberFormat('en',{maximumFractionDigits:6});
 function signout(){
  if(key)fetch('/api/logout',{method:'POST',headers:{Authorization:'Bearer '+key},keepalive:true,redirect:'error'}).catch(()=>{});
@@ -8,16 +8,17 @@ function signout(){
  $('board').hidden=true;$('login').hidden=false;$('error').textContent='';$('search').value='';$('review').checked=false;
  $('key').focus();
 }
+function issue(row){return Object.hasOwn(data.issues,row[0]) ? data.issues[row[0]] : ''}
 function render(){
  if(!data)return;
  const search=$('search').value.trim().toLowerCase();
- const rows=data.rows.filter(r=>r.slice(0,2).join(' ').toLowerCase().includes(search)&&(!$('review').checked||r[12]));
+ const rows=data.rows.filter(r=>r.slice(0,2).join(' ').toLowerCase().includes(search)&&(!$('review').checked||issue(r)));
  rows.sort((a,b)=>{
  const x=a[col],y=b[col];
  if(x==null||y==null)return Number(x==null)-Number(y==null);
  return dir*(typeof x==='number'?x-y:x.localeCompare(y,'en',{numeric:true}))||a[0].localeCompare(b[0]);
  });
- $('count').textContent=rows.length+' products · '+rows.filter(r=>r[12]).length+' to review';
+ $('count').textContent=rows.length+' products · '+rows.filter(r=>issue(r)).length+' to review';
  $('head').replaceChildren(...data.headers.map((h,i)=>{
  const th=document.createElement('th'),btn=document.createElement('button');
  th.scope='col';btn.textContent=h+(col===i?(dir>0?' ↑':' ↓'):'');
@@ -30,8 +31,8 @@ function render(){
  r.forEach((v,i)=>{
  const td=document.createElement('td');
  td.textContent=v==null?'—':typeof v==='number'?fmt.format(v):v;
- if(i>=3&&i<12)td.className='stock-number'+(i>=8?' stock-forecast-cell':'');
- if(i===12)td.className='flag';
+ if(i>=3)td.className='stock-number'+(i>=8?' stock-forecast-cell':'');
+ if(v==null && issue(r)){td.title=issue(r);td.setAttribute('aria-label',issue(r))}
  tr.append(td);
  });frag.append(tr);
  }
@@ -55,7 +56,7 @@ async function request(format='json'){
  const next=await res.json();if(id!==seq)return;data=next;
  $('login').hidden=true;$('board').hidden=false;
  $('stamp').textContent='Updated '+data.asof.replace('T',' ')+' · Server time';
- $('period').textContent='Billed demand · '+data.period+' · AutoCount';
+ $('period').textContent='Billed demand · '+data.period+' · Latest invoice '+data.last_invoice;
  $('notice').textContent=data.missing.length?'Missing sales months: '+data.missing.join(', '):'';
  render();
  }catch{

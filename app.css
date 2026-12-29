@@ -306,9 +306,9 @@ header h1{font-size:18px;color:var(--navy)}#stamp{margin-left:auto}
 #stamp,#period,footer{font-size:13px;color:#5b606a}#error,#notice,.flag{color:#96340c}
 .stock-table{min-width:1350px;font-size:13px}
 .stock-table th:first-child{width:116px}.stock-table th:nth-child(2){width:195px}
-.stock-table th:last-child{width:160px}
+.stock-table th:last-child{width:104px}
 .stock-table td{white-space:normal;overflow-wrap:anywhere}
 .stock-table .stock-number{font-variant-numeric:tabular-nums}
-.stock-table td:nth-child(12){color:var(--navy);font-weight:700}
+.stock-table td:last-child{color:var(--navy);font-weight:700}
 .stock-table th button{border-radius:0}
 @media(max-width:750px){header{gap:7px}header img{width:76px}#stamp{order:5;width:100%}header h1{font-size:15px;margin-right:auto}h2{font-size:18px}button{padding:6px 8px}.stock-dashboard{gap:7px;padding:10px}.stock-table td:first-child{position:sticky;left:0;background:white}.stock-table th:first-child{left:0;z-index:2}footer{font-size:11px}}

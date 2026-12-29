@@ -14,7 +14,7 @@ s.password_record=s.verifier('fake')
 now=datetime(2026,12,29)
 stock=[('P'+str(i),'Example product '+str(i),'VIAL','WH11','PACK',2,rate,1) for i,rate in enumerate([1,4,5,None])]
 sales=[('P'+str(i),'Example product '+str(i),'VIAL',datetime(2026,m,1),'VIAL',10,1,1,0,0) for i in range(4) for m in [9,10,11]]
-s.snapshot=lambda:(stock,sales,now)
+s.snapshot=lambda:(stock,sales,now,datetime(2026,11,28).date())
 server=s.api.uvicorn.Server(s.api.uvicorn.Config(s.app,host='127.0.0.1',port=18769,log_level='error'))
 threading.Thread(target=server.run,daemon=True).start()
 for i in range(100):
@@ -34,7 +34,10 @@ with sync_playwright() as p:
  assert page.request.get('http://127.0.0.1:18769/api/forecast',headers=headers).status==401
  page.fill('#key','bad');page.click('.primary');page.wait_for_selector('#error:not(:empty)')
  page.fill('#key','fake');page.click('.primary');page.wait_for_selector('#rows tr')
- print(page.locator('#rows').inner_text())
+ labels=page.locator('#head button').all_text_contents()
+ assert labels[8:12]==['Dec 2026','Jan 2027','Feb 2027','Mar 2027']
+ assert labels[-1]=='4-mo total ↓' and len(labels)==13
+ assert page.locator('#rows tr').first.locator('td').all_text_contents()[-5:]==['8','10','10','10','38']
  assert page.locator('#rows tr').count()==4
  page.locator('#head button').first.click()
  page.fill('#search','P1')
@@ -42,8 +45,9 @@ with sync_playwright() as p:
  for ext in ['xlsx','csv']:
   with page.expect_download() as d:page.click('[data-format='+ext+']')
   path=d.value.path()
-  if ext=='xlsx':assert ZipFile(path).testzip()==None
-  else:assert 'P1' in path.read_text() and 'P2' not in path.read_text()
+  output=ZipFile(path).read('xl/worksheets/sheet1.xml').decode() if ext=='xlsx' else path.read_text()
+  assert 'Mar 2027' in output and '4-mo total' in output and 'Review' not in output
+  assert 'P1' in output and 'P2' not in output
  page.fill('#search','');page.check('#review')
  assert page.locator('#rows tr').count()==1
  page.set_viewport_size({'width':390,'height':844})

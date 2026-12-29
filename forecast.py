@@ -2,19 +2,23 @@
 from datetime import date
 from decimal import Decimal, ROUND_CEILING
 
+HORIZON = 4
 LOCATIONS = ('WH11', 'COSG', 'LOAN', 'HQ')
 
 def month(d, offset):
     year, m = divmod(d.year * 12 + d.month - 1 + offset, 12)
     return date(year, m + 1, 1)
 
-def project(balance, billed, as_of, lookback, *, issues=()):
+def forecast_months(last_invoice):
+    return [month(last_invoice, i) for i in range(1, HORIZON + 1)]
+
+def project(balance, billed, as_of, lookback, *, issues=(), forecast_from=None):
     """billed maps month starts to positive billed quantities. No data != zero stock."""
     if not 1 <= lookback <= 12:
         raise ValueError('Lookback must be 1–12 months')
     history = [month(as_of, -i) for i in range(1, lookback+1)]
     result = dict(period=[d.isoformat() for d in reversed(history)],
-                  months=[month(as_of,i).isoformat() for i in range(1,4)],
+                  months=[d.isoformat() for d in forecast_months(forecast_from or as_of)],
                   issues=list(issues), demand=None, purchases=None, total=None)
     if balance is None:
         result['issues'].append('Warehouse balance unverified')
@@ -24,7 +28,7 @@ def project(balance, billed, as_of, lookback, *, issues=()):
     rate = (units / lookback).to_integral_value(rounding=ROUND_CEILING)
     remaining = Decimal(str(balance))
     purchases = []
-    for _ in range(3):
+    for _ in range(HORIZON):
         buy = max(0,int((rate-remaining).to_integral_value(rounding=ROUND_CEILING)))
         purchases.append(buy)
         remaining += buy-rate
@@ -43,7 +47,7 @@ def convert(qty, unit, base, rate, base_rate):
         raise ValueError('Base rate changed')
     return Decimal(str(qty))*Decimal(str(rate))/Decimal(str(base_rate))
 
-def calculate(stock, sales, now, n):
+def calculate(stock, sales, now, last_invoice, n):
     asof=now.date()
     start=month(asof,-n)
     products={}
@@ -74,13 +78,15 @@ def calculate(stock, sales, now, n):
         try:p['billed'][d]=p['billed'].get(d,0)+convert(q,u,base,r,b)
         except ValueError as e:p['errors'].add(str(e)+' in sales')
     missing=[month(asof,-i).strftime('%b %Y') for i in range(1,n+1) if month(asof,-i) not in observed]
+    # The installed deployment supervisor checks the trailing issue string.
+    # The HTTP layer separates it from the display and export columns.
     rows=[]
     for p in products.values():
         bal=[None if not p['stock'] or k in p['bad'] else p['balances'].get(k,0) for k in LOCATIONS]
         if missing:p['errors'].add('Incomplete sales history')
-        f=project(bal[0],p['billed'],asof,n,issues=sorted(p['errors']))
+        f=project(bal[0],p['billed'],asof,n,issues=sorted(p['errors']),forecast_from=last_invoice)
         rows.append([p['code'],p['name'],p['uom'],f['demand'],*[None if x is None else float(x) for x in bal],
-                     *(f['purchases'] or [None]*3),f['total'],', '.join(f['issues'])])
-    return dict(asof=now.isoformat(timespec='seconds'), period=start.strftime('%b %Y')+' – '+month(asof,-1).strftime('%b %Y'),
+                     *(f['purchases'] or [None]*HORIZON),f['total'],', '.join(f['issues'])])
+    return dict(last_invoice=last_invoice.isoformat(), asof=now.isoformat(timespec='seconds'), period=start.strftime('%b %Y')+' – '+month(asof,-1).strftime('%b %Y'),
         missing=missing, headers=['Catalogue','Product','Unit','Monthly demand',*LOCATIONS,
-        *(month(asof,i).strftime('%b %Y') for i in range(1,4)),'3-mo total','Review'],rows=rows)
+        *(d.strftime('%b %Y') for d in forecast_months(last_invoice)),f'{HORIZON}-mo total'],rows=rows)
