@@ -1,0 +1,37 @@
+name: UITM checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Check Windows setup scripts
+        shell: powershell
+        run: |
+          foreach ($f in Get-ChildItem *.ps1) {
+            $errors=$null
+            $tokens=$null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName,[ref]$tokens,[ref]$errors)
+            if ($errors.Count) {throw $errors[0]}
+          }
+      - name: Install test dependencies
+        run: |
+          python -m pip install -r requirements-ci.txt
+          python -m playwright install chromium
+      - name: Test without company data
+        run: |
+          python -m compileall -q .
+          python -m unittest discover -v -p "test_*.py"
+          python smoke_web.py
