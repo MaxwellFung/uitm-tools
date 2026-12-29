@@ -1,5 +1,10 @@
 """Initialise missing reporting objects only, in a single transaction."""
 from pathlib import Path
+import sys
+
+# Windows embedded Python uses python313._pth and omits the script directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import pyodbc
 from api import DSN,FIELDS
 
