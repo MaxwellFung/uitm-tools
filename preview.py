@@ -41,6 +41,7 @@ def sample_commission():
                excluded=['Tender A','Tender B'],nil=['TENDER 999'],annual=[['Demo',1000000,1000,2000,1200000,2500]])
     targets=list(map(sum,zip(*p['targets'].values())))
     p['group_target']=sum(targets)
+    p['targets_by_year']={year:dict(targets=p['targets'],group_target=sum(targets)) for year in ('2026','2027')}
     lines=[]
     for m in range(24):
         period=f'{2026+m//12}-{m%12+1:02}'

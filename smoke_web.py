@@ -37,7 +37,16 @@ with sync_playwright() as p:
   assert exported.status==200 and exported.body().startswith(b'PK')
   assert loaded.status==200 and loaded.json()['demo'] is False
   assert loaded.json()['period']=='2026-12'
-  assert loaded.json()['months'][-1]=='2026-12'
+  assert loaded.json()['months'][-1]=='2027-12'
+  legacy=dict(policy)
+  del legacy['targets_by_year']
+  (Path(tmp)/'commission-policy.json').write_text(json.dumps(legacy))
+  old=page.request.post(commission_url,headers=headers).json()
+  assert old['rows'][0]['target'] is None and old['rows'][0]['rate'] is None
+  assert not old['policy']['targets']
+  planned=page.request.post(commission_url+'?period=2027-06',headers=headers).json()
+  assert planned['rows'][0]['target']==loaded.json()['rows'][0]['target']
+  assert planned['rows'][0]['sales']==0 and planned['policy']['targets']==policy['targets']
   (Path(tmp)/'commission-ledger.json').unlink()
   from datetime import date
   with patch.object(s.api,'connect',create=True) as connect,patch.object(s.api,'verify',create=True):
@@ -48,8 +57,11 @@ with sync_playwright() as p:
    assert live.status==200 and live.json()['source']=='AutoCount (provisional)'
    assert live.json()['rows'][0]['sales']==100
    assert page.request.post(commission_url+'?export=true',headers=headers).body().startswith(b'PK')
- for export in ('true','false'):
-  assert page.request.post(commission_url+'?period=2027-01&export='+export,headers=headers).status==422
+ for month in range(1,13):
+  upcoming=page.request.post(commission_url+f'?period=2027-{month:02d}',headers=headers).json()
+  assert upcoming['future'] and upcoming['rows'][0]['target']>0
+  assert all(not r['sales'] and not r['total'] and not r['pending'] and not r['details'] for r in upcoming['rows'])
+ assert page.request.post(commission_url+'?period=2027-13',headers=headers).status==422
  with patch.object(s,'commission_month',return_value='2027-01'):
   assert page.request.post(commission_url,headers=headers).json()['period']=='2027-01'
  assert page.request.post('http://127.0.0.1:18769/api/logout',headers=headers).status==204
@@ -146,7 +158,13 @@ with sync_playwright() as p:
   assert position()==initial
  expect(page.locator('.pay-detail')).to_contain_text('DEMO-')
  expect(page.locator('#pay-month')).to_have_value('2026-12')
- expect(page.locator('#pay-month option')).to_have_count(12)
+ expect(page.locator('#pay-month option')).to_have_count(24)
+ page.select_option('#pay-month','2027-12')
+ expect(page.locator('.pay-banner')).to_contain_text('Targets only')
+ expect(page.locator('.pay-main tbody tr').first.locator('td').nth(1)).to_contain_text('0.00 / ')
+ with page.expect_download() as download:page.click('#pay-export')
+ sheet=ZipFile(download.value.path()).read('xl/worksheets/sheet1.xml').decode()
+ assert '2027-12' in sheet and 'Targets only' in sheet and 'DEMO-' not in sheet
  eligibility=page.locator('.pay-rules details').filter(has_text='Payment eligibility and timing')
  expect(eligibility).to_have_js_property('open',False)
  eligibility.locator('summary').click()

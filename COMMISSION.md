@@ -55,3 +55,13 @@ Record signed commission corrections separately for each affected payee.
 Annual incentive pools are indicative and excluded from payouts.
 Unknown tiers, costs and missing rates require review. The source month list
 must only include complete snapshots. Reconcile with approved payouts first.
+
+
+## Target schedules
+
+The original monthly target table applies to 2027. To replace it with dated
+schedules, set `targets_by_year` in the private policy. Each year key maps to
+an object with `targets` (principal rows in rep order) and optional `group_target`.
+Include each applicable year. Missing schedules leave target-based rates pending.
+Collections use the invoice-year schedule. Future months show targets only and
+do not read invoices, adjustments or prior pending receipts.

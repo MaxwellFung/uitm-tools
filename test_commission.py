@@ -14,6 +14,18 @@ class CommissionTests(TestCase):
     def rows(self,month='2026-12',**kw):
         return report(self.p,[dict(self.line,**kw)],month)['rows']
 
+    def test_invoice_year_drives_earned_rate(self):
+        self.p['targets_by_year']={'2026':dict(targets={'Demo':[100]},group_target=100),
+                                    '2027':dict(targets={'Demo':[500]},group_target=500)}
+        rep,mgr=self.rows('2027-01',payments=[['2027-01-10',100]])
+        self.assertEqual((rep['target'],rep['sales'],rep['total'],mgr['total']),(500,0,3,1))
+        del self.p['targets_by_year']['2026']
+        rep=self.rows()[0]
+        self.assertIsNone(rep['target'])
+        self.assertIsNone(rep['rate'])
+        self.assertEqual(rep['total'],0)
+        self.assertTrue(rep['issues'])
+
     def test_thresholds(self):
         self.assertEqual([rate(2026,n,100) for n in [64,65,84,85,100]],[0,1,1,2,3])
         self.assertEqual([rate(2027,n,100,[1.5,2.5]) for n in [84,85,100]],[0,num('1.5'),num('2.5')])

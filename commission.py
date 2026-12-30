@@ -58,17 +58,36 @@ def classify(line,policy):
     return 'Standard'
 
 
+def year_targets(policy,year):
+    """Return principal rows and rep totals in roster order for one invoice year."""
+    schedules=policy.get('targets_by_year')
+    if schedules is None:
+        schedule=policy
+    else:
+        schedule=schedules.get(str(year),{})
+    table=schedule.get('targets',{})
+    count=len(policy['names'])-1
+    totals=[sum(group) for group in zip(*table.values(),strict=True)]
+    if len(totals)>count:
+        raise ValueError('Too many target columns')
+    return table,totals+[None]*(count-len(totals))+[schedule.get('group_target')]
+
+
 def report(policy, lines, period, adjustments=()):
     first = date.fromisoformat(period+'-01')
     end = first.replace(day=monthrange(first.year,first.month)[1])
     names, agents = policy['names'], policy['agents']
     inactive = set(policy.get('inactive', []))
     manager = len(names)-1
-    targets = [sum(group) for group in zip(*policy['targets'].values(),strict=True)]
-    targets += [None]*(manager-len(targets)) + [policy.get('group_target')]
+    table,targets=year_targets(policy,first.year)
+    invoice_targets={first.year:targets}
+    display_policy=dict(policy,targets=table,group_target=targets[manager])
+    display_policy.pop('targets_by_year',None)
     sales = defaultdict(int)
     annual = defaultdict(int)
     notes = set()
+    if not table:
+        notes.add(f'{first.year} monthly targets are missing. Target-based commissions require review.')
     ledger = []
     seen = set()
     for raw in lines:
@@ -100,7 +119,9 @@ def report(policy, lines, period, adjustments=()):
         ledger.append((line,kind,rep,override))
     def earned(i,d):
         pair = policy['rates'][i] if i < len(policy['rates']) else None
-        return rate(d.year,sales[i,d.replace(day=1)],targets[i],pair,i==manager)
+        if d.year not in invoice_targets:
+            invoice_targets[d.year]=year_targets(policy,d.year)[1]
+        return rate(d.year,sales[i,d.replace(day=1)],invoice_targets[d.year][i],pair,i==manager)
 
     rows = []
     for i,name in enumerate(names):
@@ -217,7 +238,7 @@ def report(policy, lines, period, adjustments=()):
         elif actual<target:
             award = 0
         pools.append([name,target,actual,full_pool,award])
-    return dict(period=period,rows=[r for r in rows if r['agent'] not in inactive],notes=sorted(notes),pools=pools,policy=policy,
+    return dict(period=period,rows=[r for r in rows if r['agent'] not in inactive],notes=sorted(notes),pools=pools,policy=display_policy,
                 head=HEAD,detailHead=DETAIL,units=UNITS)
 
 
