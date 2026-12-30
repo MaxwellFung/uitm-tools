@@ -70,3 +70,52 @@ An optional private `commission-targets.json` maps YYYY-MM keys to objects
 of sales agent code and monthly RM target, including the manager code. Each
 listed month replaces the annual schedule for that month. Omitted agents
 remain pending. Receipts use the invoice month for the earned rate.
+
+## Manage rules
+
+Open Commission → Manage rules. All signed-in users can edit one shared draft per year.
+Select an existing year or copy it to a new year. Copying carries forward targets,
+product filters, notes and overrides as well as rates. A new year appears in the
+report and Excel month selector after publication. Drafts do not affect payouts.
+
+- **Sales checkpoints.** Start at 0% and enter increasing minimum achievements.
+  The highest reached rate applies to all eligible collections. Blank means review,
+  0 means no commission. Individual scales supersede the rep default. The manager
+  has a separate scale for team sales.
+- **People & targets.** Use unique AutoCount agent codes. A monthly override
+  takes priority over the sum of principal rows. Clear a value to inherit the
+  principal total. The last person is the manager. Name changes preserve
+  attribution when the code stays the same.
+- **Eligibility.** Define the minimum gross margin, collection window and payment
+  timing. Standard sales contribute to targets before margin and payment checks.
+  Explicit replacement rules for excluded agents can pay the manager.
+- **Special rules.** A sale must match every filled filter. Values in a field are
+  alternatives, matched exactly without case sensitivity. The first matching
+  replacement removes both standard and override amounts and removes that sale
+  from standard targets. Additional bonuses stack. To exclude sales, set both
+  recipients to No payout in a replacement rule. Use the arrows to change priority.
+  Choose each recipient's percentage, separate target checkpoints on matching
+  sales, RM per verified unit, or successive unit bonuses. The latter reset
+  each year per recipient and rule. Units beyond the list require review.
+- **Annual pools.** Set checkpoints against each principal's year-to-date standard
+  sales. The dashboard and Excel show indicative amounts outside monthly totals.
+- **Preview.** Compare the same month of receipts under the published rules
+  and the draft. For a future policy, choose an earlier month to simulate it.
+  This replaces the comparison year's invoice rules in the simulation. Prior-year
+  invoices keep their original rules. The preview is a single month, not a
+  forecast or a frozen payroll statement.
+- **Publish.** Confirm the invoice year. This recalculates that year's historical
+  reports and affects payments collected later. It never posts to AutoCount.
+  Review changes to previously paid periods separately. The confirmation expires
+  after 15 minutes and is bound to the session, exact draft and revision.
+  A concurrent draft or publication requires reopening the editor.
+- **Version history.** Load a previous version and preview it to republish as
+  a new version. The initial 2026/2027 schedules come from the private files
+  until first publication. An original snapshot is retained then.
+
+Server state lives under `C:\Program Files\UITM Uptime\releases\commission-rules`,
+a non-versioned directory under the restricted deployment state folder.
+Back it up along with the private input files. Each YYYY.json holds draft and
+version history. A same-directory atomic replacement commits each change. The
+startup health check tests write access with an empty temporary file.
+The preview server uses temporary storage that disappears when it stops.

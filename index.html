@@ -70,9 +70,25 @@
 <section id="commission" aria-labelledby="title" tabindex="-1" hidden>
   <div class="pay-bar"><h2>Monthly commissions</h2>
     <label>Collection month <select id="pay-month" disabled></select></label>
+    <button id="manage-rules">Manage rules</button>
     <button id="pay-export" disabled>Export Excel</button>
   </div>
   <div role="status" id="pay-status"></div>
   <div id="pay-content"></div>
 </section>
-</section></main></body></html>
+</section></main>
+<dialog id="rules-editor" aria-labelledby="rules-title">
+ <div class="editor-shell">
+  <div class="editor-top"><h2 id="rules-title">Commission rules</h2>
+   <select aria-label="Policy year" id="rules-year"></select><button id="rules-copy">Copy to new year</button>
+   <button id="rules-close" aria-label="Close rules">×</button>
+  </div>
+  <div class="editor-body">
+   <nav id="rules-nav" aria-label="Rule sections"></nav>
+   <select id="rules-jump" aria-label="Rule section"></select>
+   <section id="rules-pane" tabindex="-1"></section>
+  </div>
+  <div id="rules-alert" role="alert" hidden></div>
+  <div id="rules-footer"></div>
+ </div>
+</dialog></body></html>

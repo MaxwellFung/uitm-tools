@@ -20,6 +20,7 @@ document.addEventListener('keydown',e=>{
  }
 });
 function signout(){
+ if($('rules-editor').open)$('rules-editor').close();
  payPeriod='';
  resetPlanning();
  navigation(!compact.matches);
@@ -356,16 +357,16 @@ function drawCommission(result){
  banner.className='pay-banner';
  const metrics=node('div');metrics.className='pay-metrics';
  for(const [label,value] of [['Calculated commission','RM '+amount(sum('total'))],
-    ['Standard collections','RM '+amount(sum('base')-rows.at(-1).base)],
+    ['Standard collections','RM '+amount(result.standardCollections)],
     ['Pending commission','RM '+amount(sum('pending'))],['Needs review',review+' of '+rows.length]]){
   const box=node('div');box.append(node('span',label),node('strong',value));metrics.append(box);
  }
  payContent.append(banner,metrics);
- for(const note of result.notes)payContent.append(node('p',note));
+ if(result.notes.length)payContent.append(paySection('Report notes ('+result.notes.length+')',...result.notes.map(n=>node('p',n))));
  const detail=node('div');detail.className='pay-detail';detail.hidden=true;
  const buttons=[];
  // Keep the export's sales and target numeric. Combine them only in the dashboard.
- const headings=['Sales rep','Sales / target (RM)','Achieved','Commission rate',...result.head.slice(1,8),...result.head.slice(12)];
+ const headings=['Sales rep','Sales / target (RM)','Achieved','Commission rate','Total RM',...result.parts,...result.head.slice(-4)];
  const table=payTable(headings,rows.map(r=>{
   const btn=node('button',r.name);buttons.push(btn);btn.setAttribute('aria-expanded','false');
   btn.onclick=()=>{
@@ -379,7 +380,7 @@ function drawCommission(result){
    const parts=Object.entries({...r.parts,Adjustment:r.adjustment}).filter(([,v])=>v)
     .map(([k,v])=>k+' '+amount(v)).join(' + ');
    detail.replaceChildren(heading,node('strong',(parts||'No calculated payments')+' = RM '+amount(r.total)));
-   const explain=r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+display(r.rate)+'% earned this month';
+   const explain=r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+fmt.format(r.rate)+'% earned this month';
    detail.append(node('p',explain+'. Each receipt uses its own invoice month’s rate.'));
    if(r.issues.length)detail.append(node('p','Review · '+r.issues.join(' · ')));
    if(r.details.length){
@@ -402,44 +403,442 @@ function drawCommission(result){
    achieved.prepend(progress);
   }
   const total=r.issues.length?(r.total?amount(r.total)+' *':'Review'):r.total;
-  const rate=r.rate==null?'—':display(r.rate)+'%';
-  return [btn,sales,achieved,rate,total,...r.values.slice(2,8).map(v=>v||'—'),...r.values.slice(12)];
+  const rate=r.rate==null?'—':fmt.format(r.rate)+'%';
+  return [btn,sales,achieved,rate,total,...result.parts.map(k=>r.parts[k]||'—'),...r.values.slice(-4)];
  }));
  table.classList.add('pay-main');
  table.firstChild.setAttribute('aria-label','Commission by salesperson');
  payContent.append(node('p','Select a name to inspect receipts. Totals include calculated amounts only. Review or * indicates incomplete data.'),table,detail);
  const rules=node('div');rules.className='pay-rules';
- const annual=paySection('Annual incentives · excluded from monthly totals',
-  node('p','Year-to-date ordinary sales by principal. A pool is shown when the threshold is reached. The proposed 2027 split gives 50% to the leader and divides the remainder among other contributors by sales.'),
-  payTable(['Principal','Target','Sales YTD','Full pool','Indicative pool'],result.pools),
-  node('p',period.startsWith('2027')?'Separate LiverScan proposal · 15 machines / RM 3 million. RM 30,000 pool, 10% to the leader and 90% shared by contribution including the leader. Tender target RM 4,116,000 with no pool.':
-  '2026 pools have 80% and 100% thresholds. Tender target RM 2,280,000 with no pool.'),
-  payTable(['Principal','2026 pool at 80%','2026 pool at 100%','2027 proposed pool'],p.annual.map(a=>[a[0],a[2],a[3],a[5]])));
- payContent.append(annual,node('h3','Assumptions & parameters'),rules);
- const eligibility=paySection('Payment eligibility and timing',
-  node('p','Documented · Customer payment within six calendar months, including the last day. Gross profit must be at least 15% per product.'),
-  node('p','Assumed · Invoice-month sales set the rate, even for later collections. Unpaid and low-margin ordinary sales count toward target. Sales are net of discounts and tax in RM. GP uses historical line cost.'),
-  node('p','Partial collections earn a proportional share, rounded cumulatively to sen. Pending is the unpaid potential at month end. Excluded base shows late, expired or low-margin amounts considered this month. Credits require a signed adjustment.'));
- rules.append(eligibility,
-  Object.keys(p.targets).length ?
-   paySection('Monthly targets by principal · '+period.slice(0,4),node('p','Targets are combined per person across principals.'),
-    payTable(['Principal',...p.names.slice(0,-1)],Object.entries(p.targets).map(([k,v])=>[k,...p.names.slice(0,-1).map((_,i)=>v[i]??null)]))) :
-   paySection('Monthly targets · '+period,
-    payTable(['Salesperson','Monthly target (RM)'],rows.map(r=>[r.name,r.target??'Target pending']))),
-  paySection('Standard rates and sales agent codes',
-   node('p','2026 · Below 65% earns 0% (assumed), then 1% from 65%, 2% from 85% and 3% from 100%. The proposed 2027 scale assumes zero below 85% and uses the printed rates.'),
-   payTable(['Representative','Agent','2027 ≥85%','2027 ≥100%','LiverScan unit target'],p.names.slice(0,-1).map((name,i)=>
-    [name,p.agents[i],...(p.rates[i]||[null,null]).map(v=>v==null?null:amount(v)+'%'),p.units[i]?.toString()])),
-   node('p','No personal payout · '+p.nil.join(', '))),
-  paySection('Manager override and tender',
-   node('p',p.names.at(-1)+' · '+p.agents.at(-1)+' · Group sales determine the override. The same collections can pay a rep and a manager. The standard collections summary counts reps only.'),
-   node('p','2026 · 0.20% below 80%, 0.50% from 80%, 1% from 100%. 2027 · Zero below 80%, unresolved from 80% to below 85%, 0.42% from 85%, 0.84% from 100%.'),
-   node('p','Tender · 0.5% on TENDER 999 receipts for '+p.excluded[0]+' in 2026 and '+p.excluded.join(' and ')+' in 2027. Assumed override exclusion applies only to tender in 2026 and both customers in 2027.')),
-  paySection('Reagent and LiverScan',
-   node('p','REAGENT-T · RM 0.15 per test for the rep and RM 0.075 for the manager. Test counts require verified conversion. Special sales are excluded from ordinary targets and commissions.'),
-   node('p','LS 001, LS 002, LS 002-L · 1% for the manager on sales. Rep rental rate 2%. Unit bonuses assume invoice order within each calendar year and full payment, with no minimum unit gate.'),
-   payTable(['Unit','Bonus RM'],result.units.map((v,j)=>[String(j+1),v]))),
-  paySection('Policy decisions still open',
-   node('p','Confirm group target, 2027 effective date and manager gap, 2026 customer exclusion, and whether principal targets apply separately.'),
-   node('p','Confirm credit reversals, eligibility of special sales, rental classification, test conversions, annual leader assignments, annual incentive approval, unit reset and bonuses after unit six. Unpriced lines are held for review.')));
+ if(result.pools.length||p.memo)payContent.append(paySection('Annual incentives · excluded from monthly totals',
+  ...(result.pools.length?[payTable(['Principal','Target','Sales YTD','Checkpoints','Indicative pool'],result.pools.map(([name,target,sales,top,award],i)=>
+    [name,target,sales,p.pools[i].steps.map(([a,v])=>fmt.format(a)+'% → RM '+amount(v)).join(' · '),award]))]:[]),
+  node('p','Based on standard invoice sales by matching principal. '+p.memo)));
+ payContent.append(node('h3',p.year+' rules · '+(result.version?'Version '+result.version:'Original')),rules);
+ const list=values=>values.join(', ')||'None';
+ const bandsText=bands=>bands.map(([at,v])=>fmt.format(at)+'% → '+(v==null?'Review':fmt.format(v)+'%')).join('   ·   ');
+ const rates=p.people.map((person,i)=>[person.name,person.code,bandsText(i===p.people.length-1?p.managerBands:person.bands||p.repBands)]);
+ rules.append(paySection('Payment eligibility and timing',
+   node('p','At least '+p.gp+'% gross margin. Payment within '+p.window+' calendar months of invoice, including the deadline. '+(p.full?'Full payment required.':'Proportional payment unless a rule requires full payment.')),
+   node('p','Invoice-month rates apply to later collections. Unpaid and low-margin standard sales count toward the monthly target. Credits require review.'),
+   node('p','Excluded agents · '+list(p.ignored)+'. Explicit replacement rules for these agents can pay the manager. Manager override exclusions · '+list(p.noOverride)),
+   node('p','Rental codes · '+list(p.rentals)+'. Verify rental status · '+list(p.uncertain))),
+  paySection('Sales checkpoints · achievement → commission',payTable(['Name','Agent','Checkpoints'],rates)),
+  paySection('Monthly targets · '+period,payTable(['Name','Monthly target (RM)'],rows.map(r=>[r.name,r.target??'Pending'])),
+    ...(Object.keys(p.targets).length?[payTable(['Principal',...p.people.slice(0,-1).map(x=>x.name)],Object.entries(p.targets).map(([k,v])=>[k,...p.people.slice(0,-1).map((_,i)=>v[i]??null)]))]:[])));
+ for(const r of p.specials.filter(x=>x.enabled)){
+  rules.append(paySection(r.name+' · '+(r.mode==='add'?'Additional':'Replaces standard'),
+   node('p',scopeSummary(r)),node('p','Sales rep · '+paymentText(r.rep)),node('p','Manager · '+paymentText(r.manager))));
+ }
 }
+
+function paymentText(p){
+ const text={off:'No payout',tier:'Monthly RM '+amount(p.target)+' · '+(p.bands||[]).map(([a,v])=>a+'% → '+(v==null?'Review':v+'%')).join(' · '),percent:fmt.format(p.value)+'% of receipts',unit:'RM '+fmt.format(p.value)+' per '+p.uom,
+  ladder:'RM '+p.amounts.map(x=>fmt.format(x)).join(' / ')+' by '+p.uom+' in invoice order'}[p.kind];
+ return text+(p.full?' · full payment':'')+(p.eligible.length?' · '+p.eligible.join(', '):'');
+}
+function scopeSummary(r){
+ const labels={products:'Products',agents:'Agents',customers:'Customers',principals:'Principals',exceptProducts:'Except products',exceptCustomers:'Except customers'};
+ return [r.channel==='any'?'':r.channel==='sale'?'Sales only':'Rentals only',...Object.entries(labels).map(([k,v])=>r[k].length?v+' '+r[k].join(', '):'')].filter(Boolean).join(' · ')||'Choose a filter';
+}
+
+// Annual policy editor. Only authenticated server previews can be published.
+(()=>{
+ const dialog=$('rules-editor'),pane=$('rules-pane'),nav=$('rules-nav'),jump=$('rules-jump'),foot=$('rules-footer'),year=$('rules-year'),alert=$('rules-alert');
+ const monthNames=Array.from({length:12},(_,i)=>new Date(2000,i,1).toLocaleString('en-GB',{month:'short'}));
+ const clone=v=>JSON.parse(JSON.stringify(v));
+ let book,plan,section,dirty=false,person='base',expandedAgent=null,comparison=null,reference,busy=false,seq=0;
+ const ctrl=(tag,c,...children)=>{
+  const el=node(tag);el.className=c;el.append(...children);return el;
+ };
+ const stack=(...els)=>ctrl('div','re-stack',...els);
+ const line=(...els)=>ctrl('div','re-line',...els);
+ const grid=(...els)=>ctrl('div','re-grid',...els);
+ const hint=text=>node('p',text);
+ const heading=(title,help)=>stack(node('h3',title),hint(help));
+ function button(label,fn,c='',aria=''){
+  const b=node('button',label);b.type='button';b.className=c;b.onclick=fn;
+  if(aria)b.setAttribute('aria-label',aria);return b;
+ }
+ function field(title,el){return ctrl('label','re-field',node('span',title),el)}
+ function info(message=''){alert.textContent=message;alert.hidden=!message}
+ function changed(){
+  dirty=true;comparison=null;info();status();
+ }
+ function input(value,fn,label,kind='text',placeholder=''){
+  const e=node('input');e.type=kind;e.value=value??'';e.placeholder=placeholder;
+  e.setAttribute('aria-label',label);
+  if(kind==='number'){e.min=0;e.step='any';e.inputMode='decimal'}
+  e.oninput=()=>{fn(kind==='number'?(e.value===''?null:e.valueAsNumber):e.value);changed()};
+  return e;
+ }
+ function number(value,fn,label,placeholder=''){return input(value,fn,label,'number',placeholder)}
+ function select(values,value,fn,label){
+  const e=node('select');e.setAttribute('aria-label',label);
+  for(const [id,text] of values)e.add(new Option(text,id));
+  e.value=value;e.onchange=()=>fn(e.value);return e;
+ }
+ function toggle(title,value,fn){
+  const e=node('input');e.type='checkbox';e.checked=value;
+  e.onchange=()=>{if(!comparison)changed();fn(e.checked)};
+  return ctrl('label','re-check',e,node('span',title));
+ }
+ function tags(title,obj,k,placeholder='All'){
+  return field(title,input(obj[k].join(', '),v=>obj[k]=[...new Set(v.split(/[,;\n]/).map(s=>s.trim()).filter(Boolean))],title,'text',placeholder));
+ }
+ function table(headers,body){
+  const t=payTable(headers,body);t.className='re-table';return t;
+ }
+ function fold(title,...contents){const d=paySection(title,...contents);d.className='re-fold';return d}
+ function redraw(){changed();render(true)}
+ function remove(arr,i){arr.splice(i,1);redraw()}
+ function status(){
+  const s=$('rule-state');if(!s||!plan)return;
+  s.textContent=dirty?'Unsaved changes':book.drafts[plan.year]?'Shared draft':publishedName();
+ }
+ function publishedName(){
+  const count=book.history[plan.year]?.length;
+  return count?'Published · v'+count:'Original rules';
+ }
+ function controls(){
+  foot.replaceChildren();
+  if(comparison){
+   const agree=toggle('Apply to all '+plan.year+' invoices',false,v=>publish.disabled=!v);
+   const publish=button('Publish '+plan.year,()=>submit('publish'),'primary');publish.disabled=true;
+   foot.append(button('Back to editor',()=>{comparison=null;render()}),agree,publish);return;
+  }
+  const s=node('span');s.id='rule-state';s.setAttribute('role','status');foot.append(s);status();
+  foot.append(button('Save draft',()=>submit('draft')),button('Preview changes',()=>submit('preview'),'primary'));
+ }
+ function setBusy(value){
+  busy=value;
+  for(const el of [pane,nav,jump,foot,year,$('rules-copy')])el.inert=value;
+  dialog.setAttribute('aria-busy',String(value));
+ }
+ async function requestRules(query='',body){
+  const response=await fetch('/api/commission/rules'+query,{method:body?'POST':'GET',redirect:'error',cache:'no-store',
+   headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+  if(response.status===401){signout();throw Error('Session expired.')}
+  const data=await response.json();
+  if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'Check the policy fields and try again.');
+  return data;
+ }
+ async function run(fn){
+  const id=++seq;info();setBusy(true);
+  try{await fn(()=>id===seq&&dialog.open)}
+  catch(e){if(id===seq){if(comparison){comparison=null;render()}info(e.message)}}
+  finally{if(id===seq)setBusy(false)}
+ }
+ function choose(y){
+  plan=clone(book.drafts[y]||book.plans[y]);dirty=false;comparison=null;
+  section='sales';person=plan.people[0].bands?'0':'base';expandedAgent=null;
+  const latest=Math.min(Number(book.current.slice(0,4)),plan.year);
+  const yr=Object.keys(book.plans).filter(k=>+k<=latest).sort().at(-1);
+  reference=payPeriod?.startsWith(yr)&&payPeriod<=book.current?payPeriod:yr+'-'+(yr===book.current.slice(0,4)?book.current.slice(5):'12');
+  info();render();
+ }
+ function mayLeave(){return !dirty||confirm('Discard unsaved edits to '+plan.year+'?')}
+ $('manage-rules').onclick=()=>{
+  pane.replaceChildren(hint('Loading rules…'));nav.replaceChildren();foot.replaceChildren();year.replaceChildren();jump.replaceChildren();
+  dialog.showModal();
+  run(async active=>{
+   const data=await requestRules();if(!active())return;
+   book=data;choose(book.plans[payPeriod.slice(0,4)]?payPeriod.slice(0,4):Object.keys(book.plans).at(-1));
+  });
+ };
+ dialog.oncancel=e=>{if(busy||!mayLeave())e.preventDefault()};
+ dialog.onclose=()=>{seq++;setBusy(false);book=plan=comparison=null;dirty=false;pane.replaceChildren();nav.replaceChildren();foot.replaceChildren();jump.replaceChildren();info()};
+ $('rules-close').onclick=()=>{if(!busy&&mayLeave())dialog.close()};
+ window.addEventListener('beforeunload',e=>{if(dialog.open&&dirty){e.preventDefault();e.returnValue=''}});
+ year.onchange=()=>{if(mayLeave())choose(year.value);else year.value=plan.year};
+ $('rules-copy').onclick=()=>{
+  const years=Object.keys({...book.plans,...book.drafts});
+  const y=prompt('Copy these rules and targets to a new year',String(Math.max(...years,plan.year)+1));
+  if(y===null)return;
+  if(!/^\d{4}$/.test(y)||+y<2026||+y>2199||years.includes(y)||+y===plan.year){info('Enter an unused year between 2026 and 2199.');return}
+  if(dirty&&!confirm('Move your current edits into a new '+y+' draft? The original year will stay unchanged.'))return;
+  plan.year=+y;section='sales';person=plan.people[0].bands?'0':'base';comparison=null;changed();render();
+ };
+ function submit(action){
+  const y=plan.year;
+  const body={action,year:y,revision:book.revision,rules:plan,period:reference,confirmation:comparison?.confirmation||''};
+  run(async active=>{
+   info(action==='preview'?'Comparing both policies on the same receipts…':'Saving…');
+   const data=await requestRules('',body);if(!active())return;info();
+   if(action==='preview'){comparison=data;render();return}
+   dirty=false;
+   if(action==='publish'){
+    if(!payPeriod.startsWith(String(y)))payPeriod=y+'-01';
+    dialog.close();loadCommission();return;
+   }
+   const updated=await requestRules();if(!active())return;
+   book=updated;
+   if(action==='draft'){
+    plan=clone(book.drafts[y]);render(true);status();
+   }else choose(book.plans[y]?y:Object.keys(book.plans).at(-1));
+  });
+ }
+ function go(key){section=key;expandedAgent=null;info();render()}
+ function render(keep=false){
+  const top=keep?pane.scrollTop:0;
+  const opened=keep?[...pane.querySelectorAll('details')].map(d=>d.open):[];
+  const years=[...new Set([...Object.keys(book.plans),...Object.keys(book.drafts),String(plan.year)])].sort();
+  year.replaceChildren(...years.map(y=>new Option(y+(book.drafts[y]?' · Draft':''),y)));
+  year.value=plan.year;year.disabled=$('rules-copy').disabled=!!comparison;
+  pane.replaceChildren();nav.replaceChildren();jump.replaceChildren();
+  dialog.classList.toggle('reviewing',!!comparison);
+  if(comparison){showComparison();controls();pane.scrollTop=0;return}
+  function item(id,label){
+   const b=button(label,()=>go(id));if(id===section)b.setAttribute('aria-current','page');
+   nav.append(b);jump.add(new Option(label,id));
+  }
+  nav.append(node('small','Core rules'));
+  item('sales','Sales checkpoints');item('people','People & targets');item('terms','Eligibility');
+  nav.append(node('small','Special rules'));
+  plan.specials.forEach((r,i)=>item('rule'+i,(r.enabled?'':'Off · ')+r.name));
+  const add=button('+ Add rule',newRule,'re-add');nav.append(add);jump.add(new Option('+ Add rule','add'));
+  nav.append(node('small','Annual'));item('pools','Incentive pools');item('history','Version history');
+  jump.value=section;jump.onchange=()=>jump.value==='add'?newRule():go(jump.value);
+  if(section.startsWith('rule'))special(Number(section.slice(4)));
+  else ({sales,people,terms,pools,history:historyPane})[section]();
+  pane.querySelectorAll('details').forEach((d,i)=>{if(opened[i])d.open=true});
+  controls();pane.scrollTop=top;
+ }
+ function checkpoints(steps,title,award=false){
+  const rows=steps.map(([at,v],i)=>{
+   const min=number(at,x=>steps[i][0]=x,title+' minimum '+(i+1));
+   min.disabled=i===0&&!award;
+   const value=number(v,x=>steps[i][1]=x,title+' payout '+(i+1),award?'RM':'Review');
+   const del=button('×',()=>remove(steps,i),'re-delete','Remove checkpoint '+(i+1));
+   del.disabled=(!award&&i===0)||steps.length===1;
+   return [min,value,del];
+  });
+  return stack(table(['Minimum achieved (%)',award?'Pool (RM)':'Commission (%)',''],rows),
+    line(button('+ Add checkpoint',()=>{steps.push([Number(steps.at(-1)[0])+10,steps.at(-1)[1]]);redraw()},'re-link')));
+ }
+ function sales(){
+  const reps=plan.people.slice(0,-1),mgr=plan.people.at(-1);
+  const options=[['base','Default for reps'],['manager','Manager · '+mgr.name],...reps.map((p,i)=>[String(i),p.name+(p.bands?' · Custom':'')])];
+  const who=select(options,person,v=>{person=v;render()},'Rate schedule');
+  const p=reps[Number(person)];
+  const steps=person==='manager'?plan.managerBands:p?.bands||plan.repBands;
+  pane.append(heading('Sales checkpoints','The highest checkpoint reached sets the rate on eligible collections for that invoice month.'),
+    line(field('Rate schedule',who),...(p?[button(p.bands?'Use default':'Customize rates',()=>{
+     if(p.bands&&!confirm('Replace this personal scale with the default?'))return;
+     p.bands=p.bands?null:clone(plan.repBands);redraw();
+    })]:[])));
+  if(person==='base')pane.append(hint('Applies to '+(reps.filter(x=>!x.bands).map(x=>x.name).join(', ')||'new representatives')+'.'));
+  if(p&&!p.bands)pane.append(hint('Using the default scale. Customize to edit this person separately.'));
+  const box=checkpoints(steps,'Sales');
+  if(p&&!p.bands)box.querySelectorAll('input,button').forEach(e=>e.disabled=true);
+  pane.append(box,hint('Enter checkpoints in ascending order. A blank rate flags the band for review. Zero pays no commission.'));
+  const sample=number(100,()=>{},'Test achievement');
+  sample.oninput=update;const result=node('strong');
+  function update(){
+   const picked=steps.filter(s=>s[0]!=null&&s[0]<=sample.valueAsNumber).at(-1);
+   result.textContent=picked?.[1]==null?'Review':fmt.format(picked[1])+'% commission';
+  }
+  box.addEventListener('input',update);update();
+  pane.append(ctrl('div','re-example',node('span','At'),sample,node('span','% achieved'),node('span','→'),result));
+  const compare=fold('Compare all rates');
+  function refreshScales(){
+   const scales=table(['Person','Rate scale'],plan.people.map((who,i)=>[button(who.name,()=>{person=i===reps.length?'manager':String(i);render()},'re-link'),
+     (i===reps.length?plan.managerBands:who.bands||plan.repBands).map(([a,r])=>(a??'—')+'% → '+(r==null?'Review':r+'%')).join('  ·  ')]));
+   compare.replaceChildren(compare.firstChild,scales);
+  }
+  compare.ontoggle=()=>{if(compare.open)refreshScales()};
+  box.addEventListener('input',()=>{if(compare.open)refreshScales()});
+  pane.append(compare);
+ }
+ function people(){
+  const reps=plan.people.slice(0,-1);
+  const inherited=i=>{
+   const nums=Object.values(plan.targets).map(row=>row[i]).filter(v=>v!=null);
+   return nums.length?amount(nums.reduce((a,b)=>a+b,0)):'Pending';
+  };
+  pane.append(heading('People & targets','Set a monthly target in RM for the year. Open a person for month-by-month changes. Blank targets use principal totals where available.'));
+  const rows=plan.people.map((p,i)=>{
+   const same=p.targets.every(v=>v===p.targets[0]);
+   const target=number(same?p.targets[0]:null,v=>p.targets.fill(v),'Monthly target for '+p.name,same?inherited(i):'Varies');
+
+   if(!same)target.disabled=true;
+   return [button(i===reps.length?p.name+' · Manager':p.name||'New rep',()=>{expandedAgent=expandedAgent===i?null:i;render(true)},'re-link'),
+    p.code,target,button(expandedAgent===i?'Close':'Edit',()=>{expandedAgent=expandedAgent===i?null:i;render(true)},'','Edit '+p.name)];
+  });
+  pane.append(table(['Person','Agent code','Monthly RM',''],rows));
+  if(expandedAgent!=null){
+   const i=expandedAgent,p=plan.people[i],manager=i===reps.length;
+   const box=ctrl('div','re-card',node('h4',manager?'Manager':p.name||'New representative'));
+   const code=input(p.code,v=>p.code=v.trim().toUpperCase(),'Agent code');
+   box.append(grid(field('Name',input(p.name,v=>p.name=v,'Name')),field('Agent code',code)));
+   const months=ctrl('div','re-months');
+   monthNames.forEach((m,j)=>months.append(field(m,number(p.targets[j],v=>p.targets[j]=v,m+' target',inherited(i)))));
+   box.append(months,line(button('Use January for all months',()=>{p.targets.fill(p.targets[0]);redraw()},'re-link'),
+    button('Clear monthly overrides',()=>{p.targets.fill(null);redraw()},'re-link')));
+   if(!manager)box.append(field('Unit target (reference)',number(p.unitTarget,v=>p.unitTarget=v,'Unit target','Optional')));
+   box.append(hint('Agent codes link to invoices. Check any filters using the old code after a change.'));
+   const done=button('Done',()=>{expandedAgent=null;render(true)},'primary');
+   const actions=line(done);
+   if(!manager&&reps.length>1)actions.append(button('Remove rep',()=>{
+    if(!confirm('Remove this person and their targets from this year? Check special rule assignments before publishing.'))return;
+    plan.people.splice(i,1);Object.values(plan.targets).forEach(r=>r.splice(i,1));
+    expandedAgent=null;person='base';redraw();
+   },'re-danger'));
+   box.append(actions);pane.append(box);requestAnimationFrame(()=>box.scrollIntoView({block:'nearest'}));
+  }
+  pane.append(button('+ Add representative',()=>{
+   expandedAgent=reps.length;
+   plan.people.splice(reps.length,0,{code:'',name:'',targets:Array(12).fill(null),unitTarget:null,bands:null});
+   redraw();pane.querySelector('.re-card input')?.focus();
+  },'re-link'));
+  const principalRows=Object.entries(plan.targets).map(([name,values])=>[
+   name,...reps.map((p,i)=>number(values[i],v=>values[i]=v,name+' · '+p.name,'—')),
+   button('×',()=>{delete plan.targets[name];redraw()},'re-delete','Remove '+name)]);
+  const principal=fold('Monthly breakdown by principal',hint('Monthly overrides above take priority. Scroll across for all representatives.'),
+   table(['Principal',...reps.map(p=>p.name),''],principalRows),
+   button('+ Add principal',()=>{
+    const label=prompt('Principal name')?.trim();if(!label)return;
+    if(label in plan.targets){info('Choose a unique principal name.');return}
+    plan.targets[label]=reps.map(()=>null);redraw();pane.querySelector('details').open=true;
+   },'re-link'));
+  pane.append(principal);
+ }
+ function terms(){
+  pane.append(heading('Eligibility','These conditions apply to invoices issued in '+plan.year+'.'),
+   grid(field('Minimum gross margin (%)',number(plan.gp,v=>plan.gp=v,'Minimum gross margin')),
+    field('Payment window (months)',number(plan.window,v=>plan.window=v,'Payment window'))),
+   field('Partial receipts',select([['share','Pay in proportion to receipts'],['full','Wait for full payment']],plan.full?'full':'share',v=>{plan.full=v==='full';changed()},'Partial receipts')),
+   hint('The invoice date starts the window. The last day counts. Missing costs and disputed allocations require review.'),
+   tags('Excluded agent codes',plan,'ignored','None'),
+   hint('An explicit replacement rule for an excluded code can still pay the manager, for example on tender sales.'),
+   tags('Customers excluded from standard override',plan,'noOverride','None'),
+   tags('Rental product codes',plan,'rentals','None'),
+   tags('Products needing rental verification',plan,'uncertain','None'),
+   hint('Separate codes with commas. A confirmed rental takes precedence over rental verification.'));
+ }
+ function newRule(){
+  const empty=()=>({kind:'off',value:0,uom:'UNIT',amounts:[],full:false,eligible:[]});
+  plan.specials.push({name:'New rule',enabled:true,channel:'any',mode:'replace',products:[],customers:[],agents:[],principals:[],exceptCustomers:[],exceptProducts:[],rep:{...empty(),kind:'percent'},manager:empty()});
+  changed();go('rule'+(plan.specials.length-1));pane.querySelector('input').select();
+ }
+ function paymentEditor(p,label){
+  const kind=select([['off','No payout'],['percent','% of collections'],['tier','Sales checkpoints'],['unit','RM per unit'],['ladder','Progressive unit bonus']],p.kind,v=>{
+   p.kind=v;
+   if(v==='tier'&&!p.bands)p.bands=[[0,0],[100,1]];
+   if(v==='ladder'){if(!p.amounts.length)p.amounts=[0];p.full=true}
+   if(v!=='ladder')p.full=false;
+   redraw();
+  },label+' calculation');
+  const box=ctrl('div','re-card',node('h4',label),field('Calculation',kind));
+  if(p.kind==='off')return box;
+  if(p.kind==='tier'){
+   box.append(field('Monthly target (RM)',number(p.target,v=>p.target=v,label+' product target')),
+    hint('Only matching sales count. Each rep has a separate target. The manager uses all matching sales.'),
+    checkpoints(p.bands,label+' product'));
+  }
+  if(['percent','unit'].includes(p.kind))box.append(field(p.kind==='percent'?'Rate (%)':'Amount (RM)',number(p.value,v=>p.value=v,label+' amount')));
+  if(['ladder','unit'].includes(p.kind))box.append(field('AutoCount unit',input(p.uom,v=>p.uom=v.trim().toUpperCase(),label+' unit')));
+  if(p.kind==='ladder'){
+   box.append(hint('Full bonus per successive unit each year. Units beyond the list require review.'));
+   p.amounts.forEach((v,i)=>box.append(line(node('span','#'+(i+1)),number(v,x=>p.amounts[i]=x,label+' unit '+(i+1)),button('×',()=>remove(p.amounts,i),'re-delete','Remove unit '+(i+1)))));
+   box.append(button('+ Add unit',()=>{p.amounts.push(p.amounts.at(-1)??0);redraw()},'re-link'));
+  }
+  if(!plan.full)box.append(toggle('Full payment required',p.full,v=>p.full=v));
+  else box.append(hint('Full payment required by eligibility settings.'));
+  if(p.eligible.length||p.kind==='ladder')box.append(tags('Approved payee codes',p,'eligible','All payees'),hint('Unlisted payees require review.'));
+  return box;
+ }
+ function special(i){
+  const r=plan.specials[i];
+  const move=dir=>{plan.specials.splice(i,1);plan.specials.splice(i+dir,0,r);section='rule'+(i+dir);redraw()};
+  const earlier=button('↑',()=>move(-1),'','Move rule earlier'),later=button('↓',()=>move(1),'','Move rule later');
+  earlier.disabled=i===0;later.disabled=i===plan.specials.length-1;
+  const name=input(r.name,v=>r.name=v,'Rule name');
+  name.onchange=()=>{nav.querySelector('[aria-current]').textContent=r.name;jump.selectedOptions[0].textContent=r.name};
+  pane.append(heading('Special rule','Rules run from top to bottom. The first matching replacement wins. All matching additional bonuses stack.'),
+   line(field('Rule name',name),toggle('Enabled',r.enabled,v=>{r.enabled=v;redraw()}),earlier,later),
+   grid(field('Effect',select([['replace','Replace standard & override'],['add','Add a bonus']],r.mode,v=>{r.mode=v;changed()},'Effect')),
+    field('Transaction',select([['any','Sales and rentals'],['sale','Sales only'],['rental','Rentals only']],r.channel,v=>{r.channel=v;changed()},'Transaction'))),
+   node('h4','Which invoices qualify?'),hint('Match every filled field. Separate alternatives with commas. Blank fields include all.'),
+   grid(tags('Product codes',r,'products'),tags('Principal names',r,'principals'),tags('Customer codes',r,'customers'),tags('Sales agent codes',r,'agents')),
+   fold('Choose sales agents',ctrl('div','re-grid',...plan.people.map(p=>toggle(p.name+' · '+p.code,r.agents.some(a=>a.toUpperCase()===p.code.toUpperCase()),checked=>{
+    r.agents=r.agents.filter(a=>a.toUpperCase()!==p.code.toUpperCase());if(checked)r.agents.push(p.code);
+    pane.querySelector('[aria-label="Sales agent codes"]').value=r.agents.join(', ');
+   })))),
+
+   fold('Exceptions'+(r.exceptProducts.length+r.exceptCustomers.length?' · '+(r.exceptProducts.length+r.exceptCustomers.length):''),grid(tags('Exclude products',r,'exceptProducts','None'),tags('Exclude customers',r,'exceptCustomers','None'))),
+   grid(paymentEditor(r.rep,'Sales rep'),paymentEditor(r.manager,'Manager')),
+   line(button('Duplicate',()=>{
+    const copy=clone(r);copy.name+=' copy';plan.specials.splice(i+1,0,copy);changed();go('rule'+(i+1));
+   }),button('Delete rule',()=>{if(confirm('Delete '+r.name+' from this draft?')){plan.specials.splice(i,1);changed();go('sales')}},'re-danger')));
+  pane.querySelector('[aria-label="Sales agent codes"]').addEventListener('input',()=>{
+   pane.querySelectorAll('details:first-of-type input[type=checkbox]').forEach((e,j)=>e.checked=r.agents.some(a=>a.toUpperCase()===plan.people[j].code.toUpperCase()));
+  });
+ }
+ function pools(){
+  pane.append(heading('Annual incentive pools','Year-to-date standard sales by principal. Pools are indicative and excluded from monthly payments.'));
+  plan.pools.forEach((pool,i)=>{
+   const box=fold(pool.name+' · RM '+amount(pool.target),
+    grid(field('Principal',input(pool.name,v=>pool.name=v,'Principal name')),field('Annual target (RM)',number(pool.target,v=>pool.target=v,'Annual target'))),
+    checkpoints(pool.steps,'Pool',true),button('Remove pool',()=>remove(plan.pools,i),'re-danger'));
+   box.addEventListener('input',()=>box.firstChild.textContent=pool.name+' · RM '+amount(pool.target));pane.append(box);
+  });
+  pane.append(button('+ Add pool',()=>{plan.pools.push({name:'New principal',target:0,steps:[[100,0]]});redraw();const d=[...pane.querySelectorAll('details')].at(-1);d.open=true;d.querySelector('input').focus()},'re-link'));
+  const memo=node('textarea');memo.rows=3;memo.value=plan.memo;memo.maxLength=1500;
+  memo.oninput=()=>{plan.memo=memo.value;changed()};
+  pane.append(field('Annual notes shown on the report',memo));
+ }
+ function historyPane(){
+  const y=plan.year;
+  pane.append(heading('Version history','Load a previous version into the editor. Preview and publish it to restore those rules.'));
+  const versions=(book.history[y]||[]).map((at,i)=>[i+1,'Version '+(i+1),at.slice(0,16).replace('T',' ')+' MYT']).reverse();
+  if(book.originals.includes(y))versions.push([0,'Original rules','Initial configuration']);
+  for(const [id,name,time] of versions){
+   pane.append(line(node('strong',name),node('span',time),button('Load',()=>{
+    if(!mayLeave())return;
+    run(async active=>{
+     const v=await requestRules('?year='+y+'&version='+id);
+     if(active()){plan=v;person='base';changed();go('sales')}
+    });
+   })));
+  }
+  if(book.drafts[y])pane.append(button('Discard saved draft',()=>{
+   if(confirm('Discard the shared draft for '+y+'? Published rules will stay unchanged.'))submit('discard');
+  },'re-danger'));
+ }
+ function showComparison(){
+  const c=comparison,before=c.before.rows,after=c.after.rows;
+  const options=Object.keys(book.plans).flatMap(y=>monthNames.map((m,i)=>[y+'-'+String(i+1).padStart(2,'0'),m+' '+y])).filter(([k])=>k<=book.current);
+  const summary=rows=>rows.reduce((s,r)=>s+r.total,0);
+  const delta=v=>(v>0?'+':'')+amount(v);
+  const metric=(title,v)=>stack(node('span',title),node('strong',v));
+  const left=summary(before),right=summary(after);
+  pane.append(heading('Preview '+plan.year+' rules','Compare the same receipts using the published rates and your draft. Earlier invoice years keep their own rules.'),
+    line(field('Compare on',select(options,reference,v=>{reference=v;submit('preview')},'Comparison month')),hint(c.source)),
+    ctrl('div','re-totals',metric('Published (RM)',amount(left)),metric('Draft (RM)',amount(right)),metric('Change (RM)',delta(right-left))));
+  if(!reference.startsWith(plan.year))pane.append(hint('Simulation only. This applies your '+plan.year+' draft to '+reference.slice(0,4)+' invoices in the comparison. It will only be published for '+plan.year+'.'));
+  const agents=new Set([...before,...after].map(r=>r.agent));
+  pane.append(table(['Person','New target','Rate','Before','After','Change RM'],[...agents].map(k=>{
+   const a=before.find(x=>x.agent===k),b=after.find(x=>x.agent===k);
+   return [(b||a).name,b?.target??'—',b?.rate==null?'—':fmt.format(b.rate)+'%',a?.total??'—',b?.total??'—',delta((b?.total||0)-(a?.total||0))];
+  })));
+  const original=book.plans[plan.year];
+  const summaryChanges=[];
+  if(original){
+   const labels={people:'People or monthly targets',repBands:'Default sales checkpoints',managerBands:'Manager checkpoints',window:'Payment window',full:'Partial payments',gp:'Minimum margin',ignored:'Excluded agents',noOverride:'Override exclusions',rentals:'Rentals',uncertain:'Rental review',pools:'Annual pools',targets:'Principal targets',memo:'Annual notes'};
+   for(const [k,label] of Object.entries(labels))if(JSON.stringify(original[k])!==JSON.stringify(plan[k]))summaryChanges.push(label);
+   const prev=original.specials.map(x=>x.name),next=plan.specials.map(x=>x.name);
+   for(const name of new Set([...prev,...next])){
+    if(!prev.includes(name))summaryChanges.push('Added '+name);
+    else if(!next.includes(name))summaryChanges.push('Removed '+name);
+    else if(JSON.stringify(original.specials[prev.indexOf(name)])!==JSON.stringify(plan.specials[next.indexOf(name)]))summaryChanges.push('Changed '+name);
+   }
+   if(prev.filter(x=>next.includes(x)).join('|')!==next.filter(x=>prev.includes(x)).join('|'))summaryChanges.push('Rule order');
+  }
+  pane.prepend(ctrl('div','re-diff',node('strong',original?'Changes':'New policy'),node('span',original?(summaryChanges.join(' · ')||'No changes from published rules'):plan.year+' · '+plan.people.length+' people · '+plan.specials.length+' special rules')));
+  const warnings=[...c.after.notes,...after.filter(r=>r.issues.length).map(r=>r.name+' · '+r.issues.join(', '))];
+  if(warnings.length)pane.append(fold('Needs review ('+warnings.length+')',...warnings.map(hint)));
+  if(c.after.pools.length)pane.append(fold('Annual incentives',table(['Principal','Target','Sales YTD','Top pool','Indicative'],c.after.pools)));
+  pane.append(ctrl('div','re-notice','Publishing recalculates all '+plan.year+' invoices, including past reports and later collections. This changes the website and exports for everyone. No payments are sent.'));
+ }
+})();

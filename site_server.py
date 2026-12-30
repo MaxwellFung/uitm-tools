@@ -161,7 +161,6 @@ def planning(options: PlanRequest, export: bool=False):
     return result
 
 
-# Compensation is available only with separate server-side credentials.
 # Older supervisors omit commission.py. Keep stock planning available in that case.
 commission_preview = None
 commission_dir = Path(r'C:\Program Files\UITM Uptime\private')
@@ -182,91 +181,260 @@ def commission_report(period:str='', export:bool=False):
         raise HTTPException(503,f'Commission {stage[0]} failed ({type(exc).__name__}).') from exc
 
 
-def build_commission(period,export,stage):
-    import json
-    demo = getattr(api,'preview',False) and commission_preview is not None
-    stage[0]='policy'
-    current=commission_month()
-    live=False
-    if demo:
-        policy, source = commission_preview()
-    else:
+# The service can write to the restricted release state directory. Its
+# non-versioned folders survive upgrades and rollbacks. Never write to SQL.
+import json
+import hashlib
+import tempfile
+from decimal import Decimal
+from datetime import date
+from threading import RLock
+
+rules_lock=RLock()
+preview_tokens={}
+demo_storage=None
+
+
+def is_demo():
+    return getattr(api,'preview',False) and commission_preview is not None
+
+
+def rules_directory():
+    global demo_storage
+    if is_demo():
+        if demo_storage is None:
+            demo_storage=tempfile.TemporaryDirectory()
+        return Path(demo_storage.name)
+    if commission_dir.name=='private':
+        return commission_dir.parent/'releases'/'commission-rules'
+    return commission_dir/'commission-rules'
+
+
+def read_policy():
+    if is_demo():
+        return commission_preview()[0]
+    try:
+        policy=json.loads((commission_dir/'commission-policy.json').read_text('utf-8-sig'))
+        schedule=commission_dir/'commission-targets.json'
+        if schedule.is_file():
+            policy['monthly_targets']=json.loads(schedule.read_text('utf-8-sig'))
+        if 'targets_by_year' not in policy:
+            policy['targets_by_year']={'2027':dict(targets=policy['targets'],group_target=policy.get('group_target'))}
+        return policy
+    except (OSError,ValueError,KeyError):
+        raise HTTPException(503,'Commission policy or monthly targets unavailable.')
+
+
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj,sort_keys=True,allow_nan=False).encode()).hexdigest()
+
+
+def rule_state():
+    from commission import AnnualRules,initial_rules
+    policy=read_policy()
+    plans=initial_rules(policy)
+    store=rules_directory()
+    history={}
+    drafts={}
+    try:
+        for path in store.glob('[0-9][0-9][0-9][0-9].json'):
+            year=int(path.stem)
+            saved=json.loads(path.read_text('utf8'))
+            history[year]=saved['versions']
+            if saved.get('draft'):
+                drafts[year]=saved['draft']
+            if history[year]:
+                plans[year]=AnnualRules.model_validate(history[year][-1]['rules'])
+    except (OSError,ValueError,KeyError,TypeError):
+        raise HTTPException(503,'Cannot read published commission rules. Check the server files.')
+    revision=digest([policy,history,drafts])
+    return policy,plans,history,drafts,revision
+
+
+def persist_rules(year,versions,draft):
+    store=rules_directory()
+    try:
+        store.mkdir(exist_ok=True,parents=True)
+        with tempfile.NamedTemporaryFile('w',encoding='utf8',dir=store,delete=False) as handle:
+            path=Path(handle.name)
+            json.dump(dict(versions=versions,draft=draft),handle,allow_nan=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        path.replace(store/f'{year}.json')
+    except OSError:
+        raise HTTPException(503,'Unable to save rules. Check the server storage permissions.')
+    finally:
+        if 'path' in locals():
+            path.unlink(missing_ok=True)
+
+
+def json_result(data):
+    def number(value):
+        if isinstance(value,Decimal):
+            return float(value)
+        raise TypeError('Unexpected value in commission result')
+    return Response(json.dumps(data,default=number,allow_nan=False,separators=(',',':')),media_type='application/json')
+
+
+def get_receipts(policy,period,current,stage):
+    from commission import live_source
+    if is_demo():
+        return commission_preview()[1],'Sample transactions'
+    ledger=commission_dir/'commission-ledger.json'
+    if ledger.is_file():
         try:
-            policy=json.loads((commission_dir/'commission-policy.json').read_text('utf-8-sig'))
-            schedule=commission_dir/'commission-targets.json'
-            if schedule.is_file():
-                policy['monthly_targets']=json.loads(schedule.read_text('utf-8-sig'))
+            return json.loads(ledger.read_text('utf-8-sig')),'Imported ledger'
         except (OSError,ValueError):
-            raise HTTPException(503,'Commission policy or monthly targets unavailable.')
-    stage[0]="module"
+            raise HTTPException(503,'Cannot read the imported commission ledger.')
+    stage[0]='connection'
     try:
-        from commission import report,workbook,live_source
-    except ImportError:
-        raise HTTPException(503,'Commission module missing. Run the server update.')
-    # The original private file contains the 2027 monthly schedule only.
-    if 'targets_by_year' not in policy:
-        policy['targets_by_year']={'2027':dict(targets=policy['targets'],group_target=policy.get('group_target'))}
-    calendar=[f'{year}-{month:02d}' for year in ('2026','2027') for month in range(1,13)]
-    future=period in calendar and period>current
-    if future:
-        source=dict(months=[],lines=[])
-    elif not demo:
-        ledger=commission_dir/'commission-ledger.json'
-        if ledger.is_file():
-            try:
-                source=json.loads(ledger.read_text('utf-8-sig'))
-            except (OSError,ValueError):
-                raise HTTPException(503,'Cannot read the imported commission ledger.')
-        else:
-            live=True
-            stage[0]="connection"
-            try:
-                with closing(api.connect()) as db:
-                    db.timeout=40
-                    cur=db.cursor()
-                    api.verify(cur)
-                    stage[0]="query"
-                    cur.execute("""SELECT DocNo,DocDate,DebtorCode,SalesAgent,DtlKey,ItemCode,ItemBrand,
-                        UOM,Qty,LocalSubTotalExTax,LocalTotalCost,PaidOn,Allocation,Applied,CreditDate,CheckLink
-                        FROM dbo.UITMCommission1""")
-                    stage[0]="allocation"
-                    source=live_source(cur,policy,period,current)
-            except Exception as exc:
-                raise HTTPException(503,f'Commission {stage[0]} failed ({type(exc).__name__}).') from exc
-    try:
-        stage[0]='period'
-        months=sorted({m for m in source['months'] if m <= current and m[:4] in ('2026','2027')
-                       and len(m)==7 and m[4]=='-' and '01'<=m[5:]<='12' and m[5:].isdigit()})
-        period=period or (months[-1] if months else current)
-        months=calendar
-        if period not in months:
-            raise HTTPException(422,'Select an available commission month.')
-        stage[0]="calculation"
-        result=report(policy,source['lines'],period,source.get('adjustments',[]))
-        label='Sample transactions' if demo else 'Imported ledger'
-        if future:
-            label='Targets only'
-            result['notes'].append('Future collection month. Sales and commissions will update when the month begins.')
-        if live:
-            label='AutoCount (provisional)'
-            result['notes'].append('From January 2026. Only receipts linked to sales invoice lines are included. Check older balances, credits, missing costs and prepayments before payout.')
-            if not result['policy'].get('group_target'):
-                result['notes'].append('Manager override requires a confirmed group target.')
-            result['notes'].append('Annual pools use matching item brands only. Sales targets include invoiced amounts before credit adjustments.')
-        result.update(months=months,demo=demo,source=label,future=future)
-        if export:
-            stage[0]='export'
-            return Response(workbook(result),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        stage[0]='serialization'
-        from decimal import Decimal
-        def number(value):
-            if isinstance(value, Decimal):
-                return float(value)
-            raise TypeError('Unsupported commission value')
-        return Response(json.dumps(result,default=number,allow_nan=False,separators=(',',':')),
-                        media_type='application/json')
-    except (ImportError,KeyError,ValueError,IndexError,TypeError,ArithmeticError) as exc:
+        with closing(api.connect()) as db:
+            db.timeout=40
+            cur=db.cursor()
+            api.verify(cur)
+            stage[0]='query'
+            cur.execute("""SELECT DocNo,DocDate,DebtorCode,SalesAgent,DtlKey,ItemCode,ItemBrand,
+                UOM,Qty,LocalSubTotalExTax,LocalTotalCost,PaidOn,Allocation,Applied,CreditDate,CheckLink
+                FROM dbo.UITMCommission1""")
+            stage[0]='allocation'
+            return live_source(cur,policy,period,current),'AutoCount (provisional)'
+    except Exception as exc:
         raise HTTPException(503,f'Commission {stage[0]} failed ({type(exc).__name__}).') from exc
+
+
+def build_commission(period,export,stage):
+    from commission import report,workbook
+    stage[0]='policy'
+    with rules_lock:
+        policy,plans,history,_,revision=rule_state()
+    current=commission_month()
+    calendar=[f'{year}-{month:02d}' for year in sorted(plans) for month in range(1,13)]
+    if period and period not in calendar:
+        raise HTTPException(422,'Select an available commission month.')
+    future=bool(period and period>current)
+    if future:
+        source,label=dict(lines=[]),'Targets only'
+    else:
+        source,label=get_receipts(policy,period,current,stage)
+        candidates=[m for m in source['months'] if m<=current and m in calendar]
+        period=period or max(candidates,default=max((m for m in calendar if m<=current),default=calendar[0]))
+    stage[0]='calculation'
+    year=int(period[:4])
+    result=report(policy,source['lines'],period,source.get('adjustments',[]),plans=plans)
+    if future:
+        result['notes'].append('Future collection month. Sales and commissions will update when the month begins.')
+    if label.startswith('AutoCount'):
+        result['notes'].append('Only linked receipts from January 2026 are included. Check credits, prepayments and missing costs before payout.')
+    if result['rows'][-1]['target'] is None:
+        result['notes'].append('Manager override requires a confirmed group target.')
+    version=len(history.get(year,[]))
+    result.update(months=calendar,demo=is_demo(),source=label,future=future,revision=revision,version=version)
+    if export:
+        stage[0]='export'
+        return Response(workbook(result),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    stage[0]='serialization'
+    return json_result(result)
+
+
+@app.get('/api/commission/rules',dependencies=[Depends(authorize)])
+def rule_catalog(year:int|None=None,version:int|None=None):
+    from commission import initial_rules
+    with rules_lock:
+        policy,plans,history,drafts,revision=rule_state()
+        if version is not None:
+            versions=history.get(year,[])
+            if version==0 and year in initial_rules(policy):
+                if versions and 'original' in versions[0]:
+                    return versions[0]['original']
+                return initial_rules(policy)[year]
+            if version<1 or version>len(versions):
+                raise HTTPException(404,'Version unavailable.')
+            return versions[version-1]['rules']
+        return dict(plans=plans,drafts=drafts,revision=revision,current=commission_month(),
+                    history={y:[v['at'] for v in versions] for y,versions in history.items()},
+                    originals=list(initial_rules(policy)))
+
+
+class RulesAction(BaseModel):
+    model_config=ConfigDict(extra='forbid')
+    action:Literal['draft','preview','publish','discard']
+    year:int=Field(ge=2026,le=2199)
+    revision:str=Field(max_length=64)
+    rules:dict|None=None
+    period:str=Field(default='',max_length=7)
+    confirmation:str=Field(default='',max_length=100)
+
+
+def preview_rules(policy,plans,candidate,period):
+    from commission import report
+    current=commission_month()
+    if period>current or period not in [f'{y}-{m:02d}' for y in plans for m in range(1,13)]:
+        raise HTTPException(422,'Choose a current or past month to compare.')
+    year=int(period[:4])
+    source,label=get_receipts(policy,period,current,['preview'])
+    def simulate(config):
+        result=report(policy,source['lines'],period,source.get('adjustments',[]),plans=config)
+        return dict(rows=[{k:row[k] for k in ('agent','name','target','rate','sales','total','pending','issues')}
+                          for row in result['rows']],notes=result['notes'],pools=result['pools'])
+    # Compare the same transactions. Older invoices keep their original plans.
+    before=simulate(plans)
+    after=simulate({**plans,year:candidate.model_copy(update={'year':year})})
+    return dict(before=before,after=after,source=label,period=period)
+
+
+@app.post('/api/commission/rules')
+def edit_rules(change:RulesAction,token=Depends(authorize)):
+    from commission import AnnualRules
+    from pydantic import ValidationError
+    year=change.year
+    if change.action!='discard':
+        try:
+            candidate=AnnualRules.model_validate(change.rules)
+        except ValidationError as ex:
+            error=ex.errors()[0]
+            where=' › '.join(map(str,error['loc']))
+            message=error['msg'].removeprefix('Value error, ')
+            raise HTTPException(422,(where+' · ' if where else '')+message)
+        if year!=candidate.year:
+            raise HTTPException(422,'Rule year does not match.')
+        data=candidate.model_dump(mode='json')
+        if len(json.dumps(data))>500000:
+            raise HTTPException(422,'This policy is too large.')
+    with rules_lock:
+        policy,plans,history,drafts,revision=rule_state()
+        if revision!=change.revision:
+            raise HTTPException(409,'Rules changed since you opened the editor. Reopen it to load the latest version.')
+        versions=history.get(year,[])
+        if change.action=='discard':
+            if year not in drafts:
+                raise HTTPException(409,'No saved draft for this year.')
+            persist_rules(year,versions,None)
+            return {'saved':True}
+        if change.action=='draft':
+            persist_rules(year,versions,data)
+            return {'saved':True}
+        if change.action=='publish':
+            record=preview_tokens.get(token)
+            if not record or record[:3]!=(change.confirmation,revision,digest(data)) or monotonic()>record[3]:
+                raise HTTPException(409,'Preview these rules before publishing.')
+            stamp=datetime.now(timezone(timedelta(hours=8))).isoformat(timespec='seconds')
+            record=dict(at=stamp,rules=data)
+            if year in plans and not versions:
+                record['original']=plans[year].model_dump(mode='json')
+            persist_rules(year,versions+[record],None)
+            preview_tokens.pop(token,None)
+            return {'version':len(versions)+1}
+    try:
+        result=preview_rules(policy,plans,candidate,change.period)
+    except (KeyError,ValueError,ArithmeticError,TypeError):
+        raise HTTPException(422,'Check the roster, rates and adjustment assignments.')
+    with rules_lock:
+        for k,v in list(preview_tokens.items()):
+            if v[3]<monotonic() or k not in sessions:
+                preview_tokens.pop(k,None)
+        ticket=secrets.token_urlsafe(32)
+        preview_tokens[token]=(ticket,revision,digest(data),monotonic()+900)
+    return json_result(dict(**result,confirmation=ticket))
 
 
 # Probe once on startup. Health requests never query SQL or return report data.
@@ -277,6 +445,11 @@ def check_commission():
     stage=['initialization']
     try:
         build_commission('',False,stage)
+        stage[0]='rule storage'
+        store=rules_directory()
+        store.mkdir(exist_ok=True,parents=True)
+        with tempfile.NamedTemporaryFile(dir=store):
+            pass
     except Exception:
         commission_status=stage[0]
     else:

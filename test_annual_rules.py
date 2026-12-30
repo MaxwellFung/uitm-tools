@@ -1,0 +1,165 @@
+"""Rules, migrations and publication use synthetic data and temporary storage."""
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import patch
+from io import BytesIO
+from zipfile import ZipFile
+import json
+
+from pydantic import ValidationError
+from fastapi import HTTPException
+from commission import AnnualRules,initial_rules,report,workbook
+import site_server as server
+
+
+class AnnualTests(TestCase):
+    def setUp(self):
+        self.policy=dict(names=['Rep','Manager'],agents=['A','M'],targets={'Demo':[100]},
+                         group_target=100,rates=[[1.7,2.5]],units=[2],annual=[['Demo',100,5,10,100,20]],
+                         nil=[],excluded=['C','D'])
+        self.plans=initial_rules(self.policy)
+        self.rules=self.plans[2026].model_dump(mode='json')
+        self.invoice=dict(invoice='IV',line=1,agent='A',date='2026-12-01',item='Demo',
+                          principal='Demo',customer='B',net=100,cost=70,payments=[['2026-12-15',100]])
+
+    def calculate(self,month='2026-12',**changes):
+        self.plans[self.rules['year']]=AnnualRules.model_validate(self.rules)
+        return report(self.policy,[dict(self.invoice,**changes)],month,plans=self.plans)
+
+    def test_personal_steps_and_later_collection(self):
+        self.rules['people'][0]['bands']=[[0,0],[60,5],[120,8]]
+        self.rules['people'][0]['targets'][11]=150
+        r=self.calculate('2027-01',payments=[['2027-01-02',100]])['rows'][0]
+        self.assertEqual((r['rate'],r['target'],r['total']),(0,100,5))
+        self.rules['people'][0]['targets'][11]=200
+        self.assertEqual(self.calculate()['rows'][0]['total'],0)
+        self.rules['people'][0]['bands'][0][1]=None
+        self.assertTrue(self.calculate()['rows'][0]['issues'])
+
+    def test_next_year_and_pools(self):
+        self.rules.update(year=2031,repBands=[[0,0],[100,9]],managerBands=[[0,2]])
+        self.rules['pools'][0]['steps']=[[50,100],[95,300],[120,500]]
+        res=self.calculate('2031-01',date='2031-01-03',payments=[['2031-01-15',100]])
+        self.assertEqual([r['total'] for r in res['rows']],[9,2])
+        self.assertEqual(res['pools'][0][-1],300)
+
+    def test_bonus_and_replacement(self):
+        self.rules['specials'].insert(0,dict(name='Spring bonus',products=['demo'],agents=['a'],
+            principals=['DEMO'],exceptCustomers=['Z'],mode='add',rep=dict(kind='unit',uom='Box',value=.25),
+            manager=dict(kind='percent',value=2)))
+        res=self.calculate(qty=10,uom='BOX')
+        self.assertEqual([r['total'] for r in res['rows']],[5.5,3])
+        self.assertEqual(self.calculate(customer='Z')['rows'][0]['total'],3)
+        self.assertIn('Spring bonus',res['head'])
+        res.update(source='Test',version=1)
+        with ZipFile(BytesIO(workbook(res))) as book:
+            self.assertIn(b'Spring bonus',book.read('xl/worksheets/sheet1.xml'))
+        self.rules['specials'][0]['mode']='replace'
+        res=self.calculate(qty=10,uom='BOX')
+        self.assertEqual([r['total'] for r in res['rows']],[2.5,2])
+        self.assertEqual(res['rows'][0]['sales'],0)
+        self.assertTrue(self.calculate(qty=10,uom='PCS')['rows'][0]['issues'])
+        self.rules['specials'][0]['enabled']=False
+        self.assertNotIn('Spring bonus',self.calculate()['head'])
+
+    def test_stacked_bonus_counts_excluded_receipt_only_once(self):
+        self.rules['specials'].append(dict(name='Bonus',products=['Demo'],mode='add',
+            rep=dict(kind='percent',value=1),manager=dict(kind='percent',value=2)))
+        result=self.calculate(cost=95,payments=[['2026-12-15',40],['2026-12-16',60]])
+        self.assertEqual([r['excluded'] for r in result['rows']],[100,100])
+        self.assertEqual(result['standardCollections'],0)
+        result=self.calculate()
+        self.assertEqual(result['standardCollections'],100)
+        self.assertEqual([r['total'] for r in result['rows']],[4,3])
+
+    def test_product_tiers_use_only_matched_sales(self):
+        self.rules['specials'].append(dict(name='Product',products=['Demo'],mode='add',
+            rep=dict(kind='tier',target=200,bands=[[0,0],[50,2],[100,5]])))
+        cfg=AnnualRules.model_validate(self.rules)
+        for item,bonus in [('Other',2),('Demo',10)]:
+            lines=[self.invoice,dict(self.invoice,line=2,item=item)]
+            result=report(self.policy,lines,'2026-12',plans={2026:cfg})
+            self.assertEqual(result['rows'][0]['parts']['Product'],bonus)
+
+    def test_full_payment_and_margin(self):
+        self.rules.update(gp=31,window=1)
+        self.assertEqual(self.calculate()['rows'][0]['excluded'],100)
+        self.rules.update(gp=30,full=True)
+        r=self.calculate(payments=[['2026-12-03',50]])['rows'][0]
+        self.assertEqual(r['total'],0)
+        self.assertEqual(r['pending'],3)
+        self.assertEqual(self.calculate('2027-01',payments=[['2027-01-02',100]])['rows'][0]['excluded'],100)
+
+    def test_roster_change_does_not_reassign_prior_payments(self):
+        self.rules['year']=2027
+        self.rules['people'][0]['code']='NEW'
+        r=self.calculate('2027-01',payments=[['2027-01-01',100]])['rows']
+        self.assertEqual([(x['agent'],x['total']) for x in r],[('NEW',0),('A',3),('M',1)])
+
+    def test_validation(self):
+        for key,value in [('repBands',[[0,0],[75,1],[75,2]]),('window',-1),
+                          ('people',self.rules['people']*2),('gp',101),
+                          ('specials',[dict(name='Everything')]),
+                          ('specials',[dict(name='Override',products=['Q'])])]:
+            with self.subTest(key=key),self.assertRaises(ValidationError):
+                AnnualRules.model_validate(dict(self.rules,**{key:value}))
+
+    def test_preserve_original_schedule_across_reloads(self):
+        with TemporaryDirectory() as d,patch.object(server,'commission_dir',Path(d)),patch.object(server.api,'preview',False,create=True):
+            path=Path(d)/'commission-policy.json'
+            path.write_text(json.dumps(self.policy))
+            (Path(d)/'commission-ledger.json').write_text(json.dumps(dict(months=['2026-12'],lines=[self.invoice])))
+            catalog=server.rule_catalog()
+            updated=catalog['plans'][2027].model_dump(mode='json')
+            updated['people'][0]['targets'][0]=300
+            params=dict(year=2027,revision=catalog['revision'],rules=updated,period='2026-12')
+            with patch.object(server,'commission_month',return_value='2026-12'):
+                proof=json.loads(server.edit_rules(server.RulesAction(action='preview',**params),'test').body)['confirmation']
+                server.edit_rules(server.RulesAction(action='publish',confirmation=proof,**params),'test')
+            path.write_text(json.dumps(dict(self.policy,targets={'Demo':[400]})))
+            self.assertEqual(server.rule_catalog(2027,0)['targets']['Demo'],[100])
+            self.assertEqual(server.rule_catalog()['plans'][2027].people[0].targets[0],300)
+
+    def test_publication(self):
+        with TemporaryDirectory() as d,patch.object(server,'commission_dir',Path(d)),patch.object(server.api,'preview',False,create=True):
+            (Path(d)/'commission-policy.json').write_text(json.dumps(self.policy))
+            (Path(d)/'commission-ledger.json').write_text(json.dumps(dict(months=['2026-12'],lines=[self.invoice])))
+            catalog=server.rule_catalog()
+            rules=deepcopy(self.rules)
+            rules.update(year=2028,repBands=[[0,10]])
+            def change(action,token='one',**kw):
+                return server.edit_rules(server.RulesAction(action=action,year=2028,revision=catalog['revision'],
+                            rules=rules,period='2026-12',**kw),token)
+            def reject(action,**kw):
+                with self.assertRaises(HTTPException) as err:
+                    change(action,**kw)
+                self.assertEqual(err.exception.status_code,409)
+            with patch.object(server,'commission_month',return_value='2026-12'):
+                change('draft')
+                reject('draft')
+                catalog=server.rule_catalog()
+                self.assertIn(2028,catalog['drafts'])
+                self.assertNotIn(2028,catalog['plans'])
+                reject('publish')
+                result=json.loads(change('preview').body)
+                self.assertEqual(result['after']['rows'][0]['total'],10)
+                proof=result['confirmation']
+                reject('publish',token='two',confirmation=proof)
+                rules['gp']=50
+                reject('publish',confirmation=proof)
+                rules['gp']=15
+                change('publish',confirmation=proof)
+                reject('publish',confirmation=proof)
+                catalog=server.rule_catalog()
+                self.assertNotIn(2028,catalog['drafts'])
+                self.assertEqual(server.rule_catalog(2028,1)['repBands'][0][1],10)
+                result=json.loads(server.commission_report('2028-02').body)
+                self.assertEqual((result['version'],result['rows'][0]['sales']),(1,0))
+                self.assertEqual(result['rows'][0]['rate'],10)
+                rules['gp']=30
+                proof=json.loads(change('preview').body)['confirmation']
+                change('publish',confirmation=proof)
+                self.assertEqual(server.rule_catalog(2028,1)['gp'],15)
+                self.assertEqual(server.rule_catalog(2028,2)['gp'],30)
