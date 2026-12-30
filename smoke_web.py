@@ -196,8 +196,11 @@ with sync_playwright() as p:
  expect(eligibility).to_have_js_property('open',False)
  expect(page.locator('.pay-main tbody tr')).to_have_count(9)
  with page.expect_download() as download:page.click('#pay-export')
- workbook=ZipFile(download.value.path()).read('xl/worksheets/sheet1.xml').decode()
- assert '2026-11' in workbook and 'Sample transactions' in workbook and 'OR-DEMO-' in workbook
+ with ZipFile(download.value.path()) as book:
+  summary=book.read('xl/worksheets/sheet1.xml').decode()
+  assert '2026-11' in summary and 'Sample transactions' in summary and 'Calculated commission' in summary
+  assert b'OR-DEMO-' in book.read('xl/worksheets/sheet2.xml')
+  assert b'Annual checkpoints' in book.read('xl/worksheets/sheet3.xml')
  # Shared drafts, preview locking and publication exercise only the temporary demo store.
  assert page.request.get(commission_url+'/rules').status==401
  assert page.request.post(commission_url+'/rules',data={'action':'publish','year':2028,'revision':'x'}).status==401

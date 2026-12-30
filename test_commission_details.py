@@ -7,6 +7,7 @@ import sqlite3
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from pydantic import ValidationError
@@ -30,7 +31,7 @@ class DetailsTests(TestCase):
     def sheet(self,result):
         result.update(source='Test',version=1)
         with ZipFile(BytesIO(workbook(result))) as book:
-            return book.read('xl/worksheets/sheet1.xml').decode()
+            return book.read('xl/worksheets/sheet2.xml').decode()
 
     def test_increase_applies_to_commission_only(self):
         result=self.result()
@@ -102,6 +103,82 @@ class DetailsTests(TestCase):
         self.assertNotIn('SM2601-001',xml)
         self.assertNotIn('OR-HIDE',xml)
         self.assertIn('CS2601-002',xml)
+
+    def export(self,result,**kwargs):
+        result.update(source='Export test',version=4)
+        with ZipFile(BytesIO(workbook(result,**kwargs))) as book:
+            self.assertIsNone(book.testzip())
+            names=[s.attrib['name'] for s in ET.fromstring(book.read('xl/workbook.xml')).findall('.//{*}sheet')]
+            self.assertEqual(names,['Summary','Invoice details','Annual incentives','Targets and rates','Eligibility','Special rules'])
+            return {name:ET.fromstring(book.read(f'xl/worksheets/sheet{i}.xml')) for i,name in enumerate(names,1)}
+
+    def test_monthly_workbook_matches_report_and_keeps_notes_outside_filters(self):
+        line=dict(self.invoice,payments=[['2026-11-12',50,'OR-12']])
+        hidden=dict(self.invoice,invoice='SM-HIDE',payments=[['2026-11-13',100,'HIDDEN-OR']])
+        adj=dict(agent='A',invoice='IV-1',reason='=Test & <note>',period='2026-11',amount=-5)
+        result=report(self.policy,[line,hidden],'2026-11',[adj])
+        sheets=self.export(result)
+        summary=sheets['Summary']
+        def value(ref):
+            return num(summary.find(f'.//{{*}}c[@r="{ref}"]/{{*}}v').text)
+        # Half-paid amounts round to 1.55 and 0.52. Pending is the remaining 1.54 and 0.51.
+        self.assertEqual([value(x+'5') for x in 'ABCD'],[num('1.19'),150,num('2.05'),0])
+        self.assertEqual([value('B8'),value('B9')],[r['total'] for r in result['rows']])
+        self.assertEqual(summary.find('.//{*}c[@r="B8"]/{*}f').text,'SUM(I8:O8)')
+        self.assertEqual(summary.find('{*}autoFilter').get('ref'),'A7:S9')
+        self.assertEqual(value('E8'),2)
+        self.assertEqual(value('F8'),num('.03'))
+        detail=sheets['Invoice details']
+        self.assertEqual(detail.find('{*}autoFilter').get('ref'),'A4:O9')
+        text=''.join(detail.itertext())
+        for expected in ['OR-12','=Test & <note>','1.03','Pending']:
+            self.assertIn(expected,text)
+        self.assertIsNone(detail.find('.//{*}f'))
+        for sheet in sheets.values():
+            for secret in ('SM-HIDE','HIDDEN-OR'):
+                self.assertNotIn(secret,''.join(sheet.itertext()))
+        self.assertIn('SM invoices are included',''.join(summary.itertext()))
+        self.assertIn('Annual checkpoints',''.join(sheets['Annual incentives'].itertext()))
+
+    def test_export_policies_match_prior_invoices_and_collection_year(self):
+        plans=initial_rules(self.policy)
+        plans[2026].people[0].targets[10]=1234
+        plans[2027].increases=[]
+        plans[2027].memo='Only a proposed distribution'
+        plans[2027].specials[0].enabled=False
+        plans[2027].specials[1].rep=plans[2027].specials[1].rep.model_copy(
+            update=dict(kind='tier',bands=[(0,0),(80,1.2)],target=200))
+        late=dict(self.invoice,payments=[['2027-01-11',100,'OR-NEW']])
+        result=report(self.policy,[late],'2027-01',plans=plans)
+        sheets=self.export(result,plans=plans,history={2026:[{},{}]})
+        def contents(name):
+            return ' '.join(sheets[name].itertext())
+        self.assertIn('1234',contents('Targets and rates'))
+        self.assertIn('Version 2',contents('Eligibility'))
+        self.assertIn('Version 4',contents('Eligibility'))
+        self.assertIn('No customer increases',contents('Eligibility'))
+        self.assertIn('AC-01',contents('Eligibility'))
+        self.assertIn('1.03',contents('Eligibility'))
+        self.assertIn('C, D',contents('Eligibility'))
+        self.assertIn('Only a proposed distribution',contents('Annual incentives'))
+        self.assertIn('Disabled',contents('Special rules'))
+        self.assertIn('0.012',contents('Special rules'))
+        self.assertIn('Unit number',contents('Special rules'))
+        self.assertIn('OR-NEW',contents('Invoice details'))
+
+    def test_future_export_is_scoped_to_future_rules_and_has_no_transactions(self):
+        plans=initial_rules(self.policy)
+        plans[2026].rentals=['Past product']
+        plans[2027].pools=[]
+        plans[2027].people[0].targets[5]=300
+        result=report(self.policy,[],'2027-06',plans=plans)
+        result['future']=True
+        sheets=self.export(result,plans=plans)
+        self.assertIn('Targets only',''.join(sheets['Invoice details'].itertext()))
+        self.assertIsNone(sheets['Invoice details'].find('{*}autoFilter'))
+        self.assertNotIn('Past product',''.join(sheets['Eligibility'].itertext()))
+        self.assertIn('300',''.join(sheets['Targets and rates'].itertext()))
+        self.assertIn('No annual incentive pools',''.join(sheets['Annual incentives'].itertext()))
 
     def test_customer_settings_for_prior_versions(self):
         with TemporaryDirectory() as d,patch.object(server,'commission_dir',Path(d)),patch.object(server.api,'preview',False,create=True):

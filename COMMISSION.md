@@ -71,6 +71,30 @@ of sales agent code and monthly RM target, including the manager code. Each
 listed month replaces the annual schedule for that month. Omitted agents
 remain pending. Receipts use the invoice month for the earned rate.
 
+## Excel export
+
+**Export Excel** downloads a snapshot of the selected collection month using
+the same receipt data and published policies as the report. The workbook has six tabs.
+
+- **Summary** shows dashboard totals, commission by person and type, pending
+  amounts, adjustments, review items and report notes. Standard collections
+  exclude manager overrides and additional bonuses on the same payment.
+- **Invoice details** can be filtered by rep, invoice, OR, credit note or status.
+  A receipt may appear for more than one recipient or rule. SM invoices still
+  count in the summary and stay out of the breakdown.
+- **Annual incentives** shows year-to-date results, each checkpoint and the
+  annual policy notes. The pool is an estimate outside monthly pay.
+- **Targets and rates** lists effective targets for all 12 months, rates and
+  principal targets. Blank targets are pending.
+- **Eligibility** includes margin and timing requirements, exclusions, rental
+  codes and customer increases.
+- **Special rules** lists rules in priority order with their conditions and
+  payouts for the rep and manager. Disabled rules are labeled.
+
+Earlier invoice years appear in the last three tabs when relevant to this
+month's report. Excel formulas sum the payout columns. Edit rules on the site
+and export again to recalculate individual transactions.
+
 ## Manage rules
 
 Open Commission → Manage rules. All signed-in users can edit one shared draft per year.

@@ -364,7 +364,8 @@ def build_commission(period,export,stage):
     result.update(months=calendar,demo=is_demo(),source=label,future=future,revision=revision,version=version)
     if export:
         stage[0]='export'
-        return Response(workbook(result),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        return Response(workbook(result,plans=plans,history=history),
+                        media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     stage[0]='serialization'
     return json_result(result)
 

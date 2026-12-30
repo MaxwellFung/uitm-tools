@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from calendar import monthrange
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from excel import stock_xlsx
+from excel import Formula, ReportSheet, excel_column, report_xlsx
 
 DETAIL = ['Invoice','OR no.','Date','Customer','Item','Type','GP %','OR / CN date','Base RM','Calculation','Status','Commission RM','Credit note']
 Amount = Annotated[float, Field(ge=0,le=1e12)]
@@ -430,6 +430,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         add_person(p)
     counts=defaultdict(int)
     standard_collections=0
+    invoice_years={first.year}
     for line,recipients in sorted(ledger,key=lambda x:(x[0]['date'],x[0]['invoice'],x[0]['line'])):
         d,net=line['date'],line['net']
         cfg=plans[d.year]
@@ -446,6 +447,8 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                                            -net,issue,'Review',None,line['creditOnly']])
             continue
         events=collection_events(line,first,end,due)
+        if (events and recipients) or any(when.year==first.year for when,_,_ in line['credits']):
+            invoice_years.add(d.year)
         # A stacked bonus shares the same underlying receipt as the standard payout.
         excluded=set()
         for code,part,payment in recipients:
@@ -535,23 +538,232 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         pools.append([pool.name,pool.target,actual,pool.steps[-1][1],award])
     head=['Sales rep','Total RM',*parts,'Target','Sales','Achieved %','Earned %','Standard base','Pending RM','Excluded base','Adjustment']
     return dict(period=period,rows=list(rows.values()),notes=sorted(notes),pools=pools,standardCollections=standard_collections,
-                policy=plan.model_dump(mode='json'),head=head,detailHead=DETAIL,parts=parts)
+                policy=plan.model_dump(mode='json'),head=head,detailHead=DETAIL,parts=parts,
+                invoiceYears=sorted(invoice_years,reverse=True))
 
 
-def workbook(result):
-    def cells(values):
-        return [float(cash(v)) if isinstance(v,Decimal) else v for v in values]
-    rows = [cells(r['values'])+[' / '.join(r['issues']),result['period'],result['source']] for r in result['rows']]
-    rows += [[],['Rep',*DETAIL]]
-    for row in result['rows']:
-        rows.extend([row['name'],*cells(detail)] for detail in row['details'])
-    rows += [[],['Principal','Annual target','Sales','Full pool','Indicative only'],*map(cells,result['pools'])]
-    if 'version' in result:
-        rows.append(['Policy',result['period'][:4],('Version '+str(result['version'])) if result['version'] else 'Original rules'])
-    if any(row.get('hiddenSM') for row in result['rows']):
-        rows.append(['SM invoices are included in totals and hidden from the breakdown.'])
-    rows.extend([note] for note in result['notes'])
-    return stock_xlsx(result['head']+['Review','Month','Source'],rows,'Commission')
+def _fraction(points):
+    return num(points)/100 if points is not None else None
+
+
+def _version(version):
+    return f'Version {version}' if version else 'Original rules'
+
+
+def _summary(result):
+    people, parts = result['rows'], result['parts']
+    period = result['period']
+    widths = [27,24,24,22,15,15,18,17] + [max(17,min(30,len(part)+5)) for part in parts] + [17,19,18,21,16]
+    sheet = ReportSheet('Summary',widths,f'Monthly commissions for {period}',span=6)
+    sheet.line(f"{result['source']}.  {period[:4]} policy.  {_version(result.get('version'))}.  All amounts in RM.")
+    sheet.header(['Calculated commission','Standard collections','Pending commission',f'Needs review (of {len(people)})'])
+    first = len(sheet.rows)+4
+    last = first+len(people)-1
+    # Standard collections exclude manager overrides and stacked bonuses.
+    # Use the engine's value because the invoice breakdown omits SM transactions.
+    sheet.row([Formula(f'SUM(B{first}:B{last})',sum(r['total'] for r in people)),
+               result['standardCollections'],
+               Formula(f'SUM(G{first}:G{last})',sum(r['pending'] for r in people)),
+               Formula(f'COUNTIFS(H{first}:H{last},"Review")',sum(bool(r['issues']) for r in people))],
+              ['metric','metric','metric','count'],height=25)
+    sheet.line('Totals cover calculated amounts only. Check the review items below before payment.')
+    sheet.header(['Sales rep','Total RM','Sales','Target','Achieved','Rate','Pending RM','Status',
+                  *parts,'Adjustment','Standard base','Excluded base','Agent code','SM included'],
+                 count=len(people),freeze_columns=1)
+    adjustment_col = excel_column(9+len(parts))
+    for n,r in enumerate(people,first):
+        status = 'Review' if r['issues'] else 'Targets only' if result.get('future') else 'Calculated'
+        total = Formula(f'SUM(I{n}:{adjustment_col}{n})',r['total'])
+        sheet.row([r['name'],total,r['sales'],r['target'],_fraction(r['pct']),_fraction(r['rate']),
+                   r['pending'],status,*(r['parts'][p] for p in parts),r['adjustment'],r['base'],r['excluded'],
+                   r['agent'],'Yes' if r.get('hiddenSM') else 'No'],
+                  ['text','strong','money','money','ratio','percent','money',
+                   'flag' if r['issues'] else 'status',*['money']*(len(parts)+3)])
+    if any(r['issues'] for r in people):
+        sheet.section('Items to review')
+        for r in people:
+            for issue in r['issues']:
+                sheet.line(f"{r['name']} ({r['agent']})   {issue}",'review')
+    sheet.section('Report notes')
+    if any(r.get('hiddenSM') for r in people):
+        sheet.line('SM invoices are included in totals and hidden from the breakdown.')
+    sheet.line('Sales and targets cover the selected month. Earlier invoices keep their original rates.')
+    for note in result['notes']:
+        sheet.line(note)
+    return sheet
+
+
+def _invoice_details(result):
+    sheet = ReportSheet('Invoice details',[24,20,22,19,18,18,16,18,19,23,15,18,20,50,19],
+                        f"Invoice breakdown for {result['period']}",span=6)
+    sheet.line('Receipts can appear for both the rep and manager, or for additional bonuses.')
+    count = sum(len(r['details']) for r in result['rows'])
+    sheet.header(['Sales rep','Invoice','OR no.','Credit note','Invoice date','OR / CN date','Customer','Item',
+                  'Type','Status','GP %','Base RM','Commission RM','Calculation','Agent code'],
+                 count=count,freeze_columns=2)
+    if not count:
+        sheet.line('Targets only for this month.' if result.get('future') else 'No visible invoice entries for this month.')
+    for r in result['rows']:
+        for invoice,receipt,day,customer,item,part,gp,paid,base,calc,state,payout,credit in r['details']:
+            sheet.row([r['name'],invoice,receipt,credit,day and date.fromisoformat(day),paid and date.fromisoformat(paid),
+                       customer,item,part,state,_fraction(gp),base,payout,calc,r['agent']],
+                      ['text']*4+['date','date','text','text','text','flag' if state=='Review' else 'status',
+                                  'ratio','money','strong'])
+    return sheet
+
+
+def _annual_incentives(result, plan):
+    sheet = ReportSheet('Annual incentives',[33,22,22,18,21,23],
+                        f"Annual incentives through {result['period']}")
+    sheet.line('Pools use year-to-date standard sales by principal, net of credits. Monthly commissions exclude these amounts.')
+    sheet.line('Pool amounts are estimates. The report does not allocate individual shares or schedule a payout.')
+    if plan.memo:
+        sheet.section('Annual policy notes')
+        sheet.line(plan.memo,'text')
+    if not plan.pools:
+        sheet.line('No annual incentive pools configured.')
+        return sheet
+    sheet.section('Year-to-date results in RM')
+    sheet.header(['Principal','Annual target','Sales YTD','Achieved','Full pool','Indicative pool'])
+    for name,target,sales,full,award in result['pools']:
+        sheet.row([name,target,sales,num(sales)/num(target) if target else None,full,award],
+                  ['text','money','money','ratio','money','strong'])
+    sheet.section('Annual checkpoints')
+    sheet.line('The highest checkpoint reached sets the pool. Awards at different checkpoints do not add together.')
+    sheet.header(['Principal','Target reached','Sales needed (RM)','Pool (RM)'])
+    for pool in plan.pools:
+        for threshold,award in pool.steps:
+            sheet.row([pool.name,_fraction(threshold),num(pool.target)*_fraction(threshold) if pool.target else None,award],
+                      ['text','percent','money','money'])
+    return sheet
+
+
+_MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
+
+
+def _targets(sheet, plan, label):
+    sheet.section(f'{label}. Monthly targets in RM')
+    sheet.line('Monthly targets override principal totals. Blanks mean pending. Unit targets are for reference.')
+    sheet.header(['Name','Agent code','Rate scale',*_MONTHS,'Unit target','Months using principal totals'])
+    for i,person in enumerate(plan.people):
+        manager = i==len(plan.people)-1
+        scale = 'Manager' if manager else 'Personal' if person.bands else 'Shared'
+        targets = [person_target(plan,i,m) for m in range(1,13)]
+        inherited = [month for month,t,value in zip(_MONTHS,person.targets,targets) if t is None and value is not None]
+        sheet.row([person.name,person.code,scale,*targets,person.unitTarget,
+                   'All months' if len(inherited)==12 else ', '.join(inherited) or 'None'],
+                  ['text']*3+['money']*12)
+    sheet.section(f'{plan.year} sales checkpoints')
+    sheet.line('Apply the highest minimum reached. Personal rates replace the shared scale. Review means the rate is missing.')
+    sheet.header(['Rate scale','Agent code','Minimum achieved','Rate'])
+    scales = [('Shared','',plan.repBands),('Manager',plan.people[-1].code,plan.managerBands)]
+    scales += [(p.name,p.code,p.bands) for p in plan.people[:-1] if p.bands]
+    for name,code,steps in scales:
+        for minimum,rate in steps:
+            sheet.row([name,code,_fraction(minimum),'Review' if rate is None else _fraction(rate)],
+                      ['text','text','percent','flag' if rate is None else 'percent'])
+    sheet.section(f'{plan.year} monthly targets by principal in RM')
+    if plan.targets:
+        reps = plan.people[:-1]
+        sheet.header(['Principal',*(p.name+' ('+p.code+')' for p in reps)])
+        for principal,values in plan.targets.items():
+            sheet.row([principal,*values],['text']+['money']*len(values))
+    else:
+        sheet.line('No targets by principal configured.')
+
+
+def _eligibility(sheet, plan, label):
+    sheet.section(f'{label}. Payment eligibility')
+    sheet.line(f'Minimum gross margin is {plan.gp:g}%. Collect within {plan.window} calendar months of invoicing, including the last day.','text')
+    sheet.line('Full payment is required.' if plan.full else
+               'Pay in proportion to receipts unless a special rule requires full payment.','text')
+    sheet.line('Unpaid and low-margin sales count toward targets. Check missing costs and disputed allocations.')
+    sheet.line('Credits reduce sales in the credit month. Only excess earned commission is reversed.')
+    sheet.section(f'{plan.year} exclusions and rental products')
+    for title,codes in [('Excluded agent codes',plan.ignored),('Customers excluded from standard override',plan.noOverride),
+                        ('Rental products',plan.rentals),('Verify rental status',plan.uncertain)]:
+        sheet.line(f"{title}   {', '.join(codes) or 'None'}",'text')
+    sheet.line('An excluded agent can still qualify the manager for a payout under a replacement rule.')
+    sheet.line('Override exclusions remove sales from the manager’s standard target calculation and payout.')
+    sheet.line('See Special rules for conditions that apply only to specific agents, customers or products.')
+    sheet.section(f'{plan.year} customer increases')
+    if not plan.increases:
+        sheet.line('No customer increases configured.')
+        return
+    sheet.line('Multiply rep and manager commissions before rounding. Sales and targets stay the same.')
+    sheet.header(['Customer','Customer code','Increase','Multiplier'])
+    for inc in plan.increases:
+        sheet.row([inc.name,inc.customer,_fraction(inc.percent),1+_fraction(inc.percent)],['text','text','percent','factor'])
+
+
+def _special_rules(sheet, plan, label):
+    sheet.section(f'{label}. Special rules in priority order')
+    sheet.line('Every listed condition must match. Matching ignores case. Values in the same list are alternatives.')
+    sheet.line('The first matching replacement removes standard commission, override and target credit. Bonuses can stack.')
+    if not plan.specials:
+        sheet.line('No special rules configured.')
+    for index,rule in enumerate(plan.specials,1):
+        mode = 'Replaces standard' if rule.mode=='replace' else 'Additional bonus'
+        channel = {'any':'Sales and rentals','sale':'Sales only','rental':'Rentals only'}[rule.channel]
+        state = 'Active' if rule.enabled else 'Disabled'
+        sheet.section(f'{index}. {rule.name}     {state}     {mode}     {channel}')
+        for field,codes in [('Agent codes',rule.agents),('Customers',rule.customers),('Products',rule.products),
+                            ('Principals',rule.principals),('Except products',rule.exceptProducts),
+                            ('Except customers',rule.exceptCustomers)]:
+            if codes:
+                sheet.line(f"{field}   {', '.join(codes)}",'text')
+        sheet.header(['Recipient','Calculation','Payment timing','Eligible agents'])
+        for role,payment in [('Sales rep',rule.rep),('Manager',rule.manager)]:
+            if payment.kind=='off':
+                sheet.row([role,'No payout',None,None])
+                continue
+            if payment.kind=='percent':
+                calculation = f'{payment.value:g}% of receipts'
+            elif payment.kind=='unit':
+                calculation = f'RM {payment.value:,} per {payment.uom}'
+            elif payment.kind=='tier':
+                calculation = f'Monthly target of RM {payment.target:,} on matching sales'
+            else:
+                calculation = f'Successive bonuses per {payment.uom} in invoice order'
+            timing = 'Full payment' if plan.full or payment.full else 'Proportional'
+            agents = ', '.join(payment.eligible) or 'All matching'
+            sheet.row([role,calculation,timing,agents if len(agents)<=300 else 'See list below'])
+            if len(agents)>300:
+                sheet.line(f'{role} eligibility   {agents}','text')
+        for role,payment in [('Sales rep',rule.rep),('Manager',rule.manager)]:
+            if payment.kind=='tier':
+                sheet.header([role,'Minimum achieved','Sales needed (RM)','Rate'])
+                for threshold,rate in payment.bands:
+                    sheet.row([rule.name,_fraction(threshold),num(payment.target)*_fraction(threshold),
+                               'Review' if rate is None else _fraction(rate)],
+                              ['text','percent','money','review' if rate is None else 'percent'])
+            elif payment.kind=='ladder':
+                sheet.line('The count resets each year for each recipient. Units beyond this list require review.')
+                sheet.header([role,'Unit number','Bonus (RM)'])
+                for unit,amount in enumerate(payment.amounts,1):
+                    sheet.row([rule.name,unit,amount],['text','text','money'])
+
+
+def workbook(result, *, plans=None, history=None):
+    """Export one collection month and the published invoice policies used for it."""
+    year = int(result['period'][:4])
+    if plans is None:
+        plans = {year:AnnualRules.model_validate(result['policy'])}
+    applicable = [plans[y] for y in result['invoiceYears'] if y in plans]
+    widths = [31,22,22]+[18]*12+[16,31]
+    widths += [21]*max(0,max(len(plan.people) for plan in applicable)-len(widths))
+    targets = ReportSheet('Targets and rates',widths,'Sales targets and commission rates',freeze=(1,2),span=6)
+    eligibility = ReportSheet('Eligibility',[37,32,26,25],'Eligibility and customer rules')
+    specials = ReportSheet('Special rules',[23,42,24,35],'Special commission rules')
+    targets.line('Use the invoice month to find the target and rate, even when payment arrives later.')
+    for plan in applicable:
+        version = result.get('version') if plan.year==year else len((history or {}).get(plan.year,[]))
+        label = f'{plan.year}   {_version(version)}'
+        _targets(targets,plan,label)
+        _eligibility(eligibility,plan,label)
+        _special_rules(specials,plan,label)
+    return report_xlsx([_summary(result),_invoice_details(result),_annual_incentives(result,plans[year]),
+                        targets,eligibility,specials])
 
 
 def live_source(records, policy, period, current):
