@@ -77,9 +77,9 @@ with sync_playwright() as p:
  assert page.locator('#key').is_enabled()
  original = s.snapshot
  release = threading.Event()
- def pending_snapshot():
+ def pending_snapshot(**kwargs):
   release.wait(5)
-  return original()
+  return original(**kwargs)
  s.snapshot = pending_snapshot
  try:
   page.fill('#key','fake');page.press('#key','Enter')
@@ -98,11 +98,20 @@ with sync_playwright() as p:
  page.click('#navigation-toggle')
  assert page.locator('#sidebar').is_visible()
  labels=page.locator('#head button').all_text_contents()
- assert labels[8:12]==['Dec 2026','Jan 2027','Feb 2027','Mar 2027']
- assert labels[-1]=='4-mo total ↓' and len(labels)==13
- assert page.locator('#rows tr').first.locator('td').all_text_contents()[3:]==['10','0','0','0','0','10','10','10','10','40']
+ assert labels[:3]==['Supplier / Principal','Catalogue','Product']
+ assert labels[9:13]==['Dec 2026','Jan 2027','Feb 2027','Mar 2027']
+ assert labels[-1]=='4-mo total ↓' and len(labels)==14
+ assert page.locator('#rows tr').first.locator('td').all_text_contents()[4:]==['10','0','0','0','0','10','10','10','10','40']
  assert page.locator('#rows tr').count()==4
  page.locator('#head button').first.click()
+ expect(page.locator('#rows tr td:first-child')).to_have_text(['Demo Diagnostics','Demo Diagnostics','Example supplier','Unassigned'])
+ page.fill('#search','diagnostics')
+ expect(page.locator('#rows tr td:nth-child(2)')).to_have_text(['P1','P2'])
+ with page.expect_download() as d:page.click('[data-format=csv]')
+ import csv
+ filtered=list(csv.reader(d.value.path().read_text(encoding='utf-8-sig').splitlines()))
+ assert filtered[0][:3]==['Supplier / Principal','Catalogue','Product']
+ assert sorted(row[:2] for row in filtered[1:])==[['Demo Diagnostics','P1'],['Demo Diagnostics','P2']]
  page.fill('#search','P1')
  assert page.locator('#rows tr').count()==1
  for ext in ['xlsx','csv']:
@@ -111,12 +120,17 @@ with sync_playwright() as p:
   output=ZipFile(path).read('xl/worksheets/sheet1.xml').decode() if ext=='xlsx' else path.read_text()
   assert 'Mar 2027' in output and '4-mo total' in output and 'Review' not in output
   assert 'P1' in output and 'P2' not in output
+  assert output.index('Supplier / Principal')<output.index('Catalogue')
+  assert output.index('Demo Diagnostics')<output.index('P1')
  page.fill('#search','');page.check('#review')
+ expect(page.locator('#rows td:nth-child(2)')).to_have_text('P3')
  assert page.locator('#rows tr').count()==1
  assert page.request.post('http://127.0.0.1:18769/api/planning',data={}).status==401
  page.click('[href="#planning"]')
  expect(page.locator('#title')).to_have_text('Chee San Stock Planning')
  expect(page.locator('.product-link')).to_have_count(8)
+ assert page.locator('#plan-head th').all_text_contents()[:2]==['Supplier / Principal','Product / code']
+ expect(page.locator('#plan-body > tr:not(.breakdown) > td:first-child').first).to_have_text('Demo Diagnostics')
  missing=page.locator('#plan-body tr').filter(has_text='DEMO-02')
  expect(missing.locator('td.receipt')).to_have_text(['15','5','5','5','5','5'])
  expect(missing).to_contain_text('treated as zero')
@@ -141,6 +155,7 @@ with sync_playwright() as p:
  expect(page.locator('#plan-count')).to_contain_text('1,500.00')
  with page.expect_download() as d:page.click('#plan-export')
  output=ZipFile(d.value.path()).read('xl/worksheets/sheet1.xml').decode()
+ assert output.index('Supplier / Principal')<output.index('Code') and output.index('Demo Diagnostics')<output.index('LAB-101')
  assert '1500' in output and 'Manual months' not in output and 'Jan 2027' in output and 'LAB-102' not in output
  assert page.locator('.mode-button').nth(2).inner_text()=='Commission'
  page.click('[href="#commission"]')

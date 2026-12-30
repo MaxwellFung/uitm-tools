@@ -12,7 +12,7 @@ from passwords import matches,verifier
 from collections import deque
 from fastapi import Depends, HTTPException, Query, Response, Request
 from fastapi.responses import FileResponse
-from forecast import calculate, calculate_plan, build_plan_source
+from forecast import calculate, calculate_plan, build_plan_source, clean
 from excel import export_plan
 from pydantic import BaseModel, Field, ConfigDict
 from typing import Literal
@@ -91,7 +91,13 @@ def read(cur, *, planning=False):
     if not stock or not sales: raise ValueError('Missing stock or sales rows')
     return stock,sales,now,latest
 
-def snapshot():
+def supplier_lookup(cur):
+    # Use the same product view as Chee San, including items without stock.
+    rows=cur.execute('SELECT ItemCode,supplier FROM dbo.UITMPlanProducts1').fetchall()
+    return {clean(code).upper():clean(name) or 'Unassigned' for code,name in rows if clean(code)}
+
+
+def snapshot(*,with_suppliers=False):
     with lock:
         if monotonic()-cache.get('time',-1000)>10:
             with closing(api.connect()) as db:
@@ -99,14 +105,22 @@ def snapshot():
                 cur=db.cursor()
                 api.verify(cur)
                 data=read(cur)
+                suppliers=None
                 try:
-                    cache['plan_ready'] = all(cur.execute(
+                    access=cur.execute(
                         "SELECT HAS_PERMS_BY_NAME('dbo.UITMPlanProducts1','OBJECT','SELECT'),"
                         "HAS_PERMS_BY_NAME('dbo.UITMPlanOrders1','OBJECT','SELECT'),"
-                        "HAS_PERMS_BY_NAME('dbo.UITMPlanMap1','OBJECT','SELECT')").fetchone())
-                except Exception:
-                    cache['plan_ready'] = False
-            cache.update(time=monotonic(),data=data)
+                        "HAS_PERMS_BY_NAME('dbo.UITMPlanMap1','OBJECT','SELECT')").fetchone()
+                    cache['plan_ready']=all(access)
+                    if access[0]:
+                        suppliers=supplier_lookup(cur)
+                except Exception as exc:
+                    # Older installations can continue using the forecast alone.
+                    cache['plan_ready']=False
+                    print('Supplier lookup unavailable:',type(exc).__name__,flush=True)
+            cache.update(time=monotonic(),data=data,suppliers=suppliers)
+        if with_suppliers:
+            return cache['data'],cache['suppliers']
         return cache['data']
 
 class PlanRequest(BaseModel):
@@ -512,17 +526,25 @@ def commission_health():
 
 @app.get('/api/forecast',dependencies=[Depends(authorize)])
 def forecast(lookback:int=Query(3,ge=1,le=12),fmt:str=Query('json',pattern='^(json|csv|xlsx)$'),search:str=Query('',max_length=120),review:bool=False):
-    try: data=calculate(*snapshot(),lookback)
+    try:
+        inputs,suppliers=snapshot(with_suppliers=True)
+        data=calculate(*inputs,lookback)
     except Exception as exc:
         print('Forecast unavailable:',type(exc).__name__,flush=True)
         raise HTTPException(503,'Check SQL access and data.')
+    # Add the display column after calculating so the forecast and the
+    # deployment supervisor retain their original inputs and row format.
+    data['headers'].insert(0,'Supplier / Principal')
+    for row in data['rows']:
+        supplier=suppliers.get(row[0].upper(),'Unassigned') if suppliers is not None else 'Unavailable'
+        row.insert(0,supplier)
     if fmt=='json':
-        data['issues']={r[0]:r[-1] for r in data['rows'] if r[-1]}
+        data['issues']={r[1]:r[-1] for r in data['rows'] if r[-1]}
         data['rows']=[r[:-1] for r in data['rows']]
         data['source']='Sample data' if getattr(api,'preview',False) else 'AutoCount'
         data['planning_enabled']=bool(getattr(api,'preview',False) or cache.get('plan_ready'))
         return data
-    rows=[r[:-1] for r in data['rows'] if search.strip().lower() in ' '.join(r[:2]).lower() and (not review or r[-1])]
+    rows=[r[:-1] for r in data['rows'] if search.strip().lower() in ' '.join(r[:3]).lower() and (not review or r[-1])]
     if fmt=='xlsx':
         body=stock_xlsx(data['headers'],rows)
         mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

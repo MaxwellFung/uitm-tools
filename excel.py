@@ -25,13 +25,18 @@ def stock_xlsx(headers, rows, sheet_name="Stock Forecast"):
             cells.append(cell)
         sheet_rows.append(f'<row r="{row_number}">{"".join(cells)}</row>')
     last_column = excel_column(len(headers))
+    columns = ''
+    if headers[0]=='Supplier / Principal':
+        columns=('<cols><col min="1" max="1" width="34" customWidth="1"/>'
+                 '<col min="2" max="2" width="19" customWidth="1"/>'
+                 '<col min="3" max="3" width="44" customWidth="1"/></cols>')
     sheet = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
         f'<dimension ref="A1:{last_column}{len(all_rows)}"/><sheetViews><sheetView workbookViewId="0">'
         '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
-        f'<sheetData>{"".join(sheet_rows)}</sheetData><autoFilter ref="A1:{last_column}{len(all_rows)}"/></worksheet>'
+        f'{columns}<sheetData>{"".join(sheet_rows)}</sheetData><autoFilter ref="A1:{last_column}{len(all_rows)}"/></worksheet>'
     )
     output = BytesIO()
     with ZipFile(output, "w", ZIP_DEFLATED) as workbook:
@@ -45,13 +50,13 @@ def stock_xlsx(headers, rows, sheet_name="Stock Forecast"):
 
 
 def export_plan(plan):
-    headers = ['Code','Product','Supplier','Unit',*plan['history'],'Sales total','Monthly average',
+    headers = ['Supplier / Principal','Code','Product','Unit',*plan['history'],'Sales total','Monthly average',
                'Price AUD','Price source','WH11','Incoming','Pending','Balance','Months covered','Buffer months',
                'Buffer units',*plan['months'],'6-mo new PO qty','Amount AUD','Warnings',
                'Source','As of','Latest invoice']
     rows = []
     for r in plan['rows']:
-        rows.append([r['code'],r['name'],r['supplier'],r['unit'],*r['sales'],r['total'],r['average'],
+        rows.append([r['supplier'],r['code'],r['name'],r['unit'],*r['sales'],r['total'],r['average'],
                      r['price'],r['price_source'],r['stock'],r['incoming'],r['pending'],r['balance'],r['coverage'],
                      plan['buffer'],r['target'],*[m['qty'] for m in r['schedule']],r['units'],r['cost'],
                      ', '.join(r['notes']),plan['source'],plan['asof'],plan['invoice']])

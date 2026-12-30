@@ -309,14 +309,14 @@ header{display:flex;align-items:center;border-bottom:1px solid var(--line);paddi
 header h1{font-size:18px;color:var(--navy)}#stamp{margin-left:auto}
 .stock-dashboard{width:100%;padding:20px 2vw 12px}h2{font-size:23px}
 #stamp,#period,footer{font-size:13px;color:#5b606a}#error,#notice,.flag{color:#96340c}
-.stock-table{min-width:1350px;font-size:13px}
-.stock-table th:first-child{width:116px}.stock-table th:nth-child(2){width:195px}
+.stock-table{min-width:1500px;font-size:13px}
+.stock-table th:first-child{width:150px}.stock-table th:nth-child(2){width:116px}.stock-table th:nth-child(3){width:195px}
 .stock-table th:last-child{width:104px}
 .stock-table td{white-space:normal;overflow-wrap:anywhere}
 .stock-table .stock-number{font-variant-numeric:tabular-nums}
 .stock-table td:last-child{color:var(--navy);font-weight:700}
 .stock-table th button{border-radius:0}
-@media(max-width:750px){header{gap:7px}header img{width:76px}#stamp{order:5;width:100%}header h1{font-size:15px;margin-right:auto}h2{font-size:18px}button{padding:6px 8px}.stock-dashboard{gap:7px;padding:10px}.stock-table td:first-child{position:sticky;left:0;background:white}.stock-table th:first-child{left:0;z-index:2}footer{font-size:11px}}
+@media(max-width:750px){header{gap:7px}header img{width:76px}#stamp{order:5;width:100%}header h1{font-size:15px;margin-right:auto}h2{font-size:18px}button{padding:6px 8px}.stock-dashboard{gap:7px;padding:10px}.stock-table td:nth-child(2){position:sticky;left:0;background:white}.stock-table th:nth-child(2){left:0;z-index:2}footer{font-size:11px}}
 
 #login .primary { display: flex; align-items: center; justify-content: center; gap: 9px; }
 #login .primary:disabled::before {
@@ -349,18 +349,22 @@ header h1{font-size:18px;color:var(--navy)}#stamp{margin-left:auto}
 .plan-table { border-collapse: separate; border-spacing: 0; font-size: 12px; text-align: right; }
 .plan-table th, .plan-table td { min-width: 60px; padding: 10px 6px; }
 .plan-table th { vertical-align: bottom; line-height: 1.35; }
-.plan-table th:first-child, .plan-table td:first-child {
+#plan-head th:first-child, #plan-body > tr:not(.breakdown) > td:first-child {
+  min-width:126px; width:138px; max-width:165px; padding-inline:10px;
+  text-align:left; white-space:normal; overflow-wrap:anywhere;
+}
+#plan-head th:nth-child(2), #plan-body > tr:not(.breakdown) > td:nth-child(2) {
   text-align: left; position: sticky; left: 0; z-index: 1; width: 200px; min-width: 175px;
   white-space: normal; box-shadow: 1px 0 var(--line); padding-left: 12px;
 }
-.plan-table th:first-child { z-index: 2; }
+#plan-head th:nth-child(2) { z-index: 2; }
 .plan-table .product-link { padding: 0; text-align: left; border: none; background: none; font-weight: bold; }
 .product-link:hover { text-decoration: underline; }
 .plan-table small { display: block; font-size: 11px; color: var(--muted); margin-top: 2px; }
 .plan-table .receipt { background: #f5f6fd; }
 .plan-table td.receipt { color: var(--navy); font-weight: 600; }
 .plan-table td:last-child { color: var(--navy); font-weight: bold; }
-.plan-table .breakdown td:first-child { position: static; padding: 0; }
+.plan-table .breakdown > td { padding:0; text-align:left; }
 .breakdown article { position: sticky; left: 0; padding: 14px; width: min(78vw, 920px); background: #fafafc; }
 .breakdown dl { margin: 6px 0 12px; display: flex; flex-wrap: wrap; gap: 12px; }
 .breakdown dd { margin: 0; font-weight: bold; }
@@ -372,7 +376,8 @@ header h1{font-size:18px;color:var(--navy)}#stamp{margin-left:auto}
   .plan-controls { gap: 6px; }
   .plan-controls label { display: grid; gap: 1px; font-size: 12px; }
   .plan-controls select { max-width: 112px; padding: 6px 2px; }
-  .plan-table td:first-child, .plan-table th:first-child { min-width: 125px; width: 125px; }
+  #plan-head th:nth-child(2), #plan-body > tr:not(.breakdown) > td:nth-child(2) { min-width:125px; width:125px; }
+  #plan-head th:first-child, #plan-body > tr:not(.breakdown) > td:first-child { min-width:105px; width:105px; }
   #title { font-size: 14px; }
   #plan-count { margin: 0 auto 0 0; }
   #planning footer { max-height: 15dvh; overflow: auto; }
@@ -382,7 +387,7 @@ header h1{font-size:18px;color:var(--navy)}#stamp{margin-left:auto}
   #planning { padding-inline: 16px; }
   .plan-table :is(td,th) { min-width: 47px; padding-inline: 4px; }
   .plan-table .receipt { text-align: center; min-width: 55px; }
-  .plan-table :is(td,th):first-child { width: 16%; min-width: 153px; }
+  #plan-head th:nth-child(2), #plan-body > tr:not(.breakdown) > td:nth-child(2) { width:16%; min-width:153px; }
 }
 @media(max-width:750px){
   #planning .stock-count { flex-basis: 100%; }

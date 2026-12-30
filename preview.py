@@ -81,9 +81,11 @@ def build_preview(password, delay=0):
     stock=[('P'+str(i),'Example product '+str(i),'VIAL','WH11','PACK',2,rate,1) for i,rate in enumerate([1,4,5,None]) if i != 2]
     sales=[('P'+str(i),'Example product '+str(i),'VIAL',datetime(2026,m,1),'VIAL',10,1,1,0,0) for i in range(4) for m in [9,10,11]]
 
-    def snapshot():
+    def snapshot(*,with_suppliers=False):
         time.sleep(delay)
-        return stock, sales, now, datetime(2026,11,28).date()
+        inputs=stock,sales,now,datetime(2026,11,28).date()
+        suppliers={'P0':'Example supplier','P1':'Demo Diagnostics','P2':'Demo Diagnostics'}
+        return (inputs,suppliers) if with_suppliers else inputs
 
     s.planning_snapshot = sample_plan
     s.commission_preview = sample_commission

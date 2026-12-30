@@ -53,6 +53,13 @@ class LivePlan(TestCase):
         self.assertEqual(quiet['average'],10)
         self.assertEqual(len(result['rows']),1)
         r=result['rows'][0]
+        from site_server import supplier_lookup
+        db.execute("ATTACH DATABASE ':memory:' AS dbo")
+        db.execute('CREATE TABLE dbo.UITMPlanProducts1 AS SELECT * FROM main.UITMPlanProducts1')
+        db.execute("INSERT INTO dbo.UITMPlanProducts1(ItemCode,supplier) VALUES (' Unassigned1 ',NULL)")
+        suppliers=supplier_lookup(db.cursor())
+        self.assertEqual(suppliers['RETAIL'],r['supplier'])
+        self.assertEqual(suppliers['UNASSIGNED1'],'Unassigned')
         self.assertEqual((r['price'],r['stock'],r['incoming'],r['pending'],r['balance']),(10,0,60,30,30))
         self.assertEqual(r['schedule'][0]['qty'],30)
         self.assertEqual(r['cost'],1300)

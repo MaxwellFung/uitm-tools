@@ -1,6 +1,6 @@
 'use strict';
 const $=id=>document.getElementById(id);
-let key='', data=null, col=12, dir=-1, seq=0;
+let key='', data=null, col=null, dir=-1, seq=0;
 const fmt=new Intl.NumberFormat('en',{maximumFractionDigits:6});
 const compact=matchMedia('(max-width: 750px)');
 const toggle=$('navigation-toggle');
@@ -30,22 +30,24 @@ function signout(){
  $('board').hidden=true;$('login').hidden=false;$('error').textContent='';$('search').value='';$('review').checked=false;
  $('key').focus();
 }
-function issue(row){return Object.hasOwn(data.issues,row[0]) ? data.issues[row[0]] : ''}
+function issue(row){return Object.hasOwn(data.issues,row[1]) ? data.issues[row[1]] : ''}
 function render(){
  if(!data)return;
+ col??=data.headers.length-1;
+ const demand=data.headers.indexOf('Monthly demand'),firstMonth=data.headers.indexOf('HQ')+1;
  const search=$('search').value.trim().toLowerCase();
- const rows=data.rows.filter(r=>r.slice(0,2).join(' ').toLowerCase().includes(search)&&(!$('review').checked||issue(r)));
+ const rows=data.rows.filter(r=>r.slice(0,3).join(' ').toLowerCase().includes(search)&&(!$('review').checked||issue(r)));
  rows.sort((a,b)=>{
  const x=a[col],y=b[col];
  if(x==null||y==null)return Number(x==null)-Number(y==null);
- return dir*(typeof x==='number'?x-y:x.localeCompare(y,'en',{numeric:true}))||a[0].localeCompare(b[0]);
+ return dir*(typeof x==='number'?x-y:x.localeCompare(y,'en',{numeric:true}))||a[1].localeCompare(b[1]);
  });
  $('count').textContent=rows.length+' products · '+rows.filter(r=>issue(r)).length+' to review';
  $('head').replaceChildren(...data.headers.map((h,i)=>{
  const th=document.createElement('th'),btn=document.createElement('button');
  th.scope='col';btn.textContent=h+(col===i?(dir>0?' ↑':' ↓'):'');
  if(i===col)th.setAttribute('aria-sort',dir>0?'ascending':'descending');
- btn.onclick=()=>{dir=i===col?-dir:i<3?1:-1;col=i;render()};th.append(btn);return th;
+ btn.onclick=()=>{dir=i===col?-dir:i<demand?1:-1;col=i;render()};th.append(btn);return th;
  }));
  const frag=document.createDocumentFragment();
  for(const r of rows){
@@ -53,7 +55,7 @@ function render(){
  r.forEach((v,i)=>{
  const td=document.createElement('td');
  td.textContent=v==null?'—':typeof v==='number'?fmt.format(v):v;
- if(i>=3)td.className='stock-number'+(i>=8?' stock-forecast-cell':'');
+ if(i>=demand)td.className='stock-number'+(i>=firstMonth?' stock-forecast-cell':'');
  if(v==null && issue(r)){td.title=issue(r);td.setAttribute('aria-label',issue(r))}
  tr.append(td);
  });frag.append(tr);
@@ -196,7 +198,7 @@ function breakdown(row){
 }
 function renderPlan(){
  const heading=node('tr');
- for(const title of ['Product / code','Sales total','Avg / mo','WH11','Incoming','Pending','Balance','Cover (mo)','Buffer qty',...plan.months,'6-mo qty','Unit AUD','Total AUD']){
+ for(const title of ['Supplier / Principal','Product / code','Sales total','Avg / mo','WH11','Incoming','Pending','Balance','Cover (mo)','Buffer qty',...plan.months,'6-mo qty','Unit AUD','Total AUD']){
   const th=node('th',title);th.scope='col';
   if(plan.months.includes(title))th.className='receipt';
   heading.append(th);
@@ -212,7 +214,7 @@ function renderPlan(){
   if(row.notes.length){
    const note=node('span',row.notes.join(' · '));note.className='warning';product.append(note);
   }
-  tr.append(product);
+  tr.append(node('td',row.supplier),product);
   for(const value of [row.total,row.average,row.stock,row.incoming,row.pending,row.balance])tr.append(node('td',display(value)));
   tr.append(node('td',row.coverage==null?'—':row.coverage.toFixed(1)),node('td',display(row.target)));
   for(const m of row.schedule){
