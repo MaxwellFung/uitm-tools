@@ -58,13 +58,16 @@ def classify(line,policy):
     return 'Standard'
 
 
-def year_targets(policy,year):
+def month_targets(policy,day):
     """Return principal rows and rep totals in roster order for one invoice year."""
+    monthly=policy.get('monthly_targets',{}).get(day.isoformat()[:7])
+    if monthly is not None:
+        return {},[monthly.get(agent) for agent in policy['agents']]
     schedules=policy.get('targets_by_year')
     if schedules is None:
         schedule=policy
     else:
-        schedule=schedules.get(str(year),{})
+        schedule=schedules.get(str(day.year),{})
     table=schedule.get('targets',{})
     count=len(policy['names'])-1
     totals=[sum(group) for group in zip(*table.values(),strict=True)]
@@ -79,14 +82,15 @@ def report(policy, lines, period, adjustments=()):
     names, agents = policy['names'], policy['agents']
     inactive = set(policy.get('inactive', []))
     manager = len(names)-1
-    table,targets=year_targets(policy,first.year)
-    invoice_targets={first.year:targets}
+    table,targets=month_targets(policy,first)
+    invoice_targets={first:targets}
     display_policy=dict(policy,targets=table,group_target=targets[manager])
     display_policy.pop('targets_by_year',None)
+    display_policy.pop('monthly_targets',None)
     sales = defaultdict(int)
     annual = defaultdict(int)
     notes = set()
-    if not table:
+    if not table and all(t is None for t in targets):
         notes.add(f'{first.year} monthly targets are missing. Target-based commissions require review.')
     ledger = []
     seen = set()
@@ -119,9 +123,10 @@ def report(policy, lines, period, adjustments=()):
         ledger.append((line,kind,rep,override))
     def earned(i,d):
         pair = policy['rates'][i] if i < len(policy['rates']) else None
-        if d.year not in invoice_targets:
-            invoice_targets[d.year]=year_targets(policy,d.year)[1]
-        return rate(d.year,sales[i,d.replace(day=1)],invoice_targets[d.year][i],pair,i==manager)
+        month=d.replace(day=1)
+        if month not in invoice_targets:
+            invoice_targets[month]=month_targets(policy,month)[1]
+        return rate(d.year,sales[i,month],invoice_targets[month][i],pair,i==manager)
 
     rows = []
     for i,name in enumerate(names):

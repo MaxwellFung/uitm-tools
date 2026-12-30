@@ -421,8 +421,11 @@ function drawCommission(result){
   node('p','Assumed · Invoice-month sales set the rate, even for later collections. Unpaid and low-margin ordinary sales count toward target. Sales are net of discounts and tax in RM. GP uses historical line cost.'),
   node('p','Partial collections earn a proportional share, rounded cumulatively to sen. Pending is the unpaid potential at month end. Excluded base shows late, expired or low-margin amounts considered this month. Credits require a signed adjustment.'));
  rules.append(eligibility,
-  paySection('Monthly targets by principal · '+period.slice(0,4),node('p',Object.keys(p.targets).length?'Targets are combined per person across principals.':'Monthly targets have not been supplied for this year.'),
-   payTable(['Principal',...p.names.slice(0,p.rates.length)],Object.entries(p.targets).map(([k,v])=>[k,...v]))),
+  Object.keys(p.targets).length ?
+   paySection('Monthly targets by principal · '+period.slice(0,4),node('p','Targets are combined per person across principals.'),
+    payTable(['Principal',...p.names.slice(0,p.rates.length)],Object.entries(p.targets).map(([k,v])=>[k,...v]))) :
+   paySection('Monthly targets · '+period,
+    payTable(['Salesperson','Monthly target (RM)'],rows.map(r=>[r.name,r.target??'Target pending']))),
   paySection('Standard rates and sales agent codes',
    node('p','2026 · Below 65% earns 0% (assumed), then 1% from 65%, 2% from 85% and 3% from 100%. The proposed 2027 scale assumes zero below 85% and uses the printed rates.'),
    payTable(['Representative','Agent','2027 ≥85%','2027 ≥100%','LiverScan unit target'],p.names.slice(0,-1).map((name,i)=>

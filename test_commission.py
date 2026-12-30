@@ -26,6 +26,14 @@ class CommissionTests(TestCase):
         self.assertEqual(rep['total'],0)
         self.assertTrue(rep['issues'])
 
+    def test_monthly_targets_follow_invoice_month_and_agent(self):
+        self.p['monthly_targets']={'2026-08':{'M':400,'A':100},'2026-09':{'A':200}}
+        rep,mgr=self.rows('2026-09',date='2026-08-31',payments=[['2026-09-10',100]])
+        self.assertEqual((rep['target'],rep['total']),(200,3))
+        self.assertEqual(mgr['total'],num('0.20'))
+        self.assertIsNone(mgr['target'])
+        self.assertEqual(self.rows('2027-01')[0]['target'],100)
+
     def test_thresholds(self):
         self.assertEqual([rate(2026,n,100) for n in [64,65,84,85,100]],[0,1,1,2,3])
         self.assertEqual([rate(2027,n,100,[1.5,2.5]) for n in [84,85,100]],[0,num('1.5'),num('2.5')])

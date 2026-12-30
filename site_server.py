@@ -193,8 +193,11 @@ def build_commission(period,export,stage):
     else:
         try:
             policy=json.loads((commission_dir/'commission-policy.json').read_text('utf-8-sig'))
+            schedule=commission_dir/'commission-targets.json'
+            if schedule.is_file():
+                policy['monthly_targets']=json.loads(schedule.read_text('utf-8-sig'))
         except (OSError,ValueError):
-            raise HTTPException(503,'Commission policy unavailable.')
+            raise HTTPException(503,'Commission policy or monthly targets unavailable.')
     stage[0]="module"
     try:
         from commission import report,workbook,live_source

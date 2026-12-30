@@ -47,6 +47,11 @@ with sync_playwright() as p:
   planned=page.request.post(commission_url+'?period=2027-06',headers=headers).json()
   assert planned['rows'][0]['target']==loaded.json()['rows'][0]['target']
   assert planned['rows'][0]['sales']==0 and planned['policy']['targets']==policy['targets']
+  (Path(tmp)/'commission-targets.json').write_text(json.dumps({'2026-12':{policy['agents'][0]:12345}}))
+  scheduled=page.request.post(commission_url,headers=headers).json()
+  assert scheduled['rows'][0]['target']==12345 and scheduled['rows'][1]['target'] is None
+  assert 'monthly_targets' not in scheduled['policy']
+  assert page.request.post(commission_url+'?period=2027-01',headers=headers).json()['rows'][0]['target']==planned['rows'][0]['target']
   (Path(tmp)/'commission-ledger.json').unlink()
   from datetime import date
   with patch.object(s.api,'connect',create=True) as connect,patch.object(s.api,'verify',create=True):

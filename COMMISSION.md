@@ -65,3 +65,8 @@ an object with `targets` (principal rows in rep order) and optional `group_targe
 Include each applicable year. Missing schedules leave target-based rates pending.
 Collections use the invoice-year schedule. Future months show targets only and
 do not read invoices, adjustments or prior pending receipts.
+
+An optional private `commission-targets.json` maps YYYY-MM keys to objects
+of sales agent code and monthly RM target, including the manager code. Each
+listed month replaces the annual schedule for that month. Omitted agents
+remain pending. Receipts use the invoice month for the earned rate.
