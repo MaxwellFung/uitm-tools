@@ -12,7 +12,10 @@ from passwords import matches,verifier
 from collections import deque
 from fastapi import Depends, HTTPException, Query, Response, Request
 from fastapi.responses import FileResponse
-from forecast import calculate
+from forecast import calculate, calculate_plan, build_plan_source
+from excel import export_plan
+from pydantic import BaseModel, Field, ConfigDict
+from typing import Literal
 from excel import stock_xlsx
 
 app=api.app
@@ -95,8 +98,61 @@ def snapshot():
                 cur=db.cursor()
                 api.verify(cur)
                 data=read(cur)
+                try:
+                    cache['plan_ready'] = all(cur.execute(
+                        "SELECT HAS_PERMS_BY_NAME('dbo.UITMPlanProducts1','OBJECT','SELECT'),"
+                        "HAS_PERMS_BY_NAME('dbo.UITMPlanOrders1','OBJECT','SELECT'),"
+                        "HAS_PERMS_BY_NAME('dbo.UITMPlanMap1','OBJECT','SELECT')").fetchone())
+                except Exception:
+                    cache['plan_ready'] = False
             cache.update(time=monotonic(),data=data)
         return cache['data']
+
+class PlanRequest(BaseModel):
+    lookback: int = Field(default=11, ge=1, le=12)
+    buffer: Literal[1, 2, 3] = 2
+    model_config = ConfigDict(extra="forbid")
+    search: str = Field(default='', max_length=120)
+    revision: str = ''
+
+
+plan_cache = {}
+plan_lock = Lock()
+
+
+def planning_snapshot():
+    with plan_lock:
+        if monotonic()-plan_cache.get('time',-1000)>10:
+            with closing(api.connect()) as db:
+                db.timeout = 25
+                cur = db.cursor()
+                api.verify(cur)
+                inputs = read(cur)
+                products = cur.execute('SELECT ItemCode,label,BaseUOM,BaseRate,supplier,UnitPrice,PriceRate,PriceSource,PriceDate FROM dbo.UITMPlanProducts1').fetchall()
+                orders = cur.execute('SELECT ItemCode,kind,DueDate,SmallUnits,BadUnits FROM dbo.UITMPlanOrders1').fetchall()
+                pairs = cur.execute('SELECT PurchaseCode,SalesCode FROM dbo.UITMPlanMap1').fetchall()
+                source = build_plan_source(*inputs,products,orders,pairs)
+            plan_cache.update(time=monotonic(),data=source)
+        return plan_cache['data']
+
+
+@app.post('/api/planning', dependencies=[Depends(authorize)])
+def planning(options: PlanRequest, export: bool=False):
+    try:
+        source = planning_snapshot()
+    except Exception as exc:
+        print('Planning data unavailable:',type(exc).__name__,flush=True)
+        raise HTTPException(503,'Check planning views and permissions.')
+    if export and options.revision != source['revision']:
+        raise HTTPException(409,'Snapshot changed')
+    try:
+        result = calculate_plan(source,options)
+    except ValueError:
+        raise HTTPException(422,'Check purchase item mapping and units.')
+    if export:
+        return Response(export_plan(result),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    return result
+
 
 @app.get('/api/forecast',dependencies=[Depends(authorize)])
 def forecast(lookback:int=Query(3,ge=1,le=12),fmt:str=Query('json',pattern='^(json|csv|xlsx)$'),search:str=Query('',max_length=120),review:bool=False):
@@ -108,7 +164,7 @@ def forecast(lookback:int=Query(3,ge=1,le=12),fmt:str=Query('json',pattern='^(js
         data['issues']={r[0]:r[-1] for r in data['rows'] if r[-1]}
         data['rows']=[r[:-1] for r in data['rows']]
         data['source']='Sample data' if getattr(api,'preview',False) else 'AutoCount'
-        data['planning_enabled']=getattr(app.state,'planning_enabled',False)
+        data['planning_enabled']=bool(getattr(api,'preview',False) or cache.get('plan_ready'))
         return data
     rows=[r[:-1] for r in data['rows'] if search.strip().lower() in ' '.join(r[:2]).lower() and (not review or r[-1])]
     if fmt=='xlsx':

@@ -12,7 +12,7 @@ class Planning(unittest.TestCase):
         return calculate_plan(self.source, PlanRequest(**options))
 
     def test_examples(self):
-        p = self.evaluate(supplier='Demo Diagnostics')
+        p = self.evaluate(search='Demo Diagnostics')
         self.assertEqual(len(p['rows']), 5)
         self.assertEqual(p['months'][0], 'Jan 2027')
         self.assertEqual(p['months'][-1], 'Jun 2027')
@@ -26,7 +26,7 @@ class Planning(unittest.TestCase):
         self.assertTrue(all(m['qty']%100==0 for m in c['schedule']))
 
     def test_zero_unknown_and_orders(self):
-        row,missing,backlog = self.evaluate(supplier='Example supplier')['rows']
+        row,missing,backlog = self.evaluate(search='Example supplier')['rows']
         self.assertEqual(row['schedule'][0]['qty'],30)
         self.assertEqual(row['schedule'][1]['demand'],25)
         self.assertEqual(missing['average'],5)
@@ -36,7 +36,10 @@ class Planning(unittest.TestCase):
         self.assertTrue(any('treated as zero' in note for note in missing['notes']))
         self.assertEqual(backlog['units'],5)
         self.assertIsNone(backlog['coverage'])
-        self.assertEqual(self.evaluate(buffer=1.5)['rows'][5]['schedule'][0]['qty'],25)
+        self.assertEqual(self.evaluate(buffer=1)['rows'][5]['schedule'][0]['qty'],20)
+        self.assertEqual(self.evaluate(buffer=3)['rows'][5]['schedule'][0]['qty'],40)
+        with self.assertRaises(ValueError):
+            self.evaluate(buffer=1.5)
 
     def test_automatic_schedule(self):
         row=self.evaluate()['rows'][0]
@@ -48,3 +51,18 @@ class Planning(unittest.TestCase):
     def test_partial_data(self):
         del self.source['items'][0]['sales'][date(2026,11,1)]
         self.assertIsNone(self.evaluate()['rows'][0]['average'])
+
+    def test_receipts_are_routed_once_before_search(self):
+        src, dst = self.source['items'][:2]
+        self.source['receipt_map'] = {src['code']: dst['code']}
+        self.source['items'] = [src, dst]
+        src['incoming'] = {date(2027,2,1): 20, None: 5}
+        rows = self.evaluate()['rows']
+        self.assertEqual([r['incoming'] for r in rows], [0,55])
+        self.assertEqual(rows[1]['schedule'][1]['supply'],50)
+        self.assertEqual(rows[1]['pending'],12)
+        self.assertEqual(self.evaluate(search=dst['code'])['rows'][0]['incoming'],55)
+        self.assertEqual(sum(src['incoming'].values()),25)
+        src['unit']='PACK'
+        with self.assertRaises(ValueError):
+            self.evaluate()

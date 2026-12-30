@@ -42,3 +42,17 @@ def stock_xlsx(headers, rows, sheet_name="Stock Forecast"):
         workbook.writestr("xl/worksheets/sheet1.xml", sheet)
     return output.getvalue()
 
+
+
+def export_plan(plan):
+    headers = ['Code','Product','Supplier','Unit',*plan['history'],'Sales total','Monthly average',
+               'Price AUD','Price source','WH11','Incoming','Pending','Balance','Months covered','Buffer months',
+               'Buffer units',*plan['months'],'6-mo new PO qty','Amount AUD','Warnings',
+               'Source','As of','Latest invoice']
+    rows = []
+    for r in plan['rows']:
+        rows.append([r['code'],r['name'],r['supplier'],r['unit'],*r['sales'],r['total'],r['average'],
+                     r['price'],r['price_source'],r['stock'],r['incoming'],r['pending'],r['balance'],r['coverage'],
+                     plan['buffer'],r['target'],*[m['qty'] for m in r['schedule']],r['units'],r['cost'],
+                     ', '.join(r['notes']),plan['source'],plan['asof'],plan['invoice']])
+    return stock_xlsx(headers, rows, sheet_name='Chee San Stock Planning')

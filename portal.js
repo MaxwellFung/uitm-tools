@@ -116,7 +116,10 @@ $('refresh').onclick=()=>{if($('planning').hidden)request();else refreshPlan()};
 $('months').onchange=()=>request();
 $('search').oninput=render;$('review').onchange=render;
 document.querySelectorAll('[data-format]').forEach(b=>b.onclick=()=>request(b.dataset.format));
-setInterval(()=>{if(key&&!document.hidden&&!$('board').hidden&&$('planning').hidden)request()},300000);
+setInterval(()=>{
+ if(!key||document.hidden||$('board').hidden)return;
+ if($('planning').hidden)request();else loadPlan();
+},300000);
 window.addEventListener('pagehide',signout);
 
 const tabs=[...document.querySelectorAll('.mode-button')];
@@ -143,8 +146,7 @@ function selectTab(tab){
  $('planning').hidden=!planning;
  $('stamp').hidden=planning;
  if(planning){
-  if(plan)showSource(plan);
-  else loadPlan();
+  loadPlan();
  }else if(data)showSource(data);
 }
 for(const tab of tabs)tab.addEventListener('click',event=>{
@@ -156,7 +158,6 @@ function resetPlanning(){
  planSeq++;plan=null;expanded.clear();
  $('plan-body').replaceChildren();$('plan-head').replaceChildren();
  $('history').value='11';$('buffer').value='2';$('plan-search').value='';
- $('supplier').replaceChildren(new Option('All suppliers',''));
  for(const id of ['plan-count','plan-period','plan-source','plan-error','plan-empty'])$(id).textContent='';
  selectTab(tabs[0]);
 }
@@ -168,6 +169,7 @@ function node(tag,text){
 function breakdown(row){
  const article=node('article');
  article.append(node('strong',row.supplier+' · '+row.name+' · '+row.unit));
+ if(row.price_source)article.append(node('p','AUD price from '+row.price_source));
  const history=node('dl');
  plan.history.forEach((label,i)=>{
   const pair=node('div');pair.append(node('dt',label),node('dd',display(row.sales[i])));history.append(pair);
@@ -232,7 +234,7 @@ function renderPlan(){
  $('plan-count').textContent=plan.rows.length+' products · '+(unpriced?'Partial total ':'')+'AU$'+amount(cents/100);
  $('plan-empty').textContent=plan.rows.length?'':'No products match the filters.';
  $('plan-period').textContent=plan.source+' · '+plan.history[0]+' – '+plan.history.at(-1)+' sales · '+plan.asof;
- $('plan-source').textContent=plan.source==='Sample data'?'Preview only. Delivery dates and pack sizes are illustrative.':'';
+ $('plan-source').textContent=plan.source==='Sample data'?'Preview only. Delivery dates and pack sizes are illustrative.':'Check overdue receipts before ordering. AUD prices use the latest eligible purchase invoice, then purchase order.';
  if(!$('planning').hidden)showSource(plan);
 }
 async function loadPlan(exporting=false){
@@ -241,7 +243,7 @@ async function loadPlan(exporting=false){
  $('plan-export').disabled=true;
  $('plan-count').textContent=exporting?'Preparing Excel…':'Calculating…';
  const options={lookback:Number($('history').value),buffer:Number($('buffer').value),
-   supplier:$('supplier').value,search:$('plan-search').value,revision:plan?.revision||''};
+   search:$('plan-search').value,revision:plan?.revision||''};
  try{
   const res=await fetch('/api/planning'+(exporting?'?export=true':''),{
    method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
@@ -256,8 +258,6 @@ async function loadPlan(exporting=false){
   }else{
    const result=await res.json();if(id!==planSeq)return;
    plan=result;
-   $('supplier').replaceChildren(new Option('All suppliers',''),...plan.suppliers.map(name=>new Option(name,name)));
-   $('supplier').value=options.supplier;
   }
   renderPlan();
   $('plan-export').disabled=!plan.rows.length;
@@ -266,6 +266,8 @@ async function loadPlan(exporting=false){
   $('plan-count').textContent='';
   $('plan-error').textContent=err.message==='409'?'The source changed. Refresh to start a new plan.':'Planning unavailable. Refresh to retry.';
   $('plan-body').replaceChildren();
+  $('plan-head').replaceChildren();
+  $('plan-empty').textContent='';
   plan=null;
  }
 }
@@ -273,5 +275,5 @@ function refreshPlan(){
  plan=null;loadPlan();
 }
 $('plan-export').onclick=()=>loadPlan(true);
-for(const id of ['history','supplier','buffer'])$(id).onchange=()=>loadPlan();
+for(const id of ['history','buffer'])$(id).onchange=()=>loadPlan();
 $('plan-search').oninput=()=>loadPlan();

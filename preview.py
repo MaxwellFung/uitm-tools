@@ -43,8 +43,7 @@ def build_preview(password, delay=0):
         time.sleep(delay)
         return stock, sales, now, datetime(2026,11,28).date()
 
-    import planning
-    planning.install(app, s.authorize, sample_plan)
+    s.planning_snapshot = sample_plan
     s.snapshot = snapshot
     return s
 

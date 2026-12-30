@@ -11,9 +11,11 @@ and JavaScript edits. Press Control+C to stop. Requires Python 3 with FastAPI an
 
 ### Planning tabs
 
-Nina Stock Planning retains the four-month forecast. Chee San Stock Planning is enabled in the local preview by registering the planning API with a sample snapshot. Select a product to inspect historical sales and monthly calculations. Monthly recommendations are read-only and update automatically with lookback and buffer. The exported six-month quantity is the sum of the visible monthly receipts.
+Nina Stock Planning retains its four-month forecast. Chee San Stock Planning uses six months, selected buffer and completed-month sales. The second tab appears once the three read-only views are available. The preview uses a separate in-memory snapshot. The installed supervisor delivers both calculators in forecast.py and the endpoints in site_server.py.
 
-The Windows app keeps the second tab hidden until a verified read-only snapshot provider is registered. Before releasing it, follow STOCK_PLANNING_PLAN.md and include planning.py in the installed deployment supervisor’s allowlist. Never register the preview fixture on the server.
+For a one-time upgrade, run `python3 prepare_planning.py | pbcopy` from the checkout on the Mac. It uses the locally reviewed purchase-to-sales item mapping in `~/uitm-tools-local/receipt-map.json`. Paste into Windows PowerShell on DB-SERVER using the SQL administrator account. The transaction creates three reporting views in AED_UITSB, grants SELECT to the existing reader and checks the mapped suppliers and vial units. It refuses to overwrite changed definitions. No accounting records are updated. Refresh and sign in after deployment. If setup fails, Nina remains independent.
+
+The planner uses outstanding active transferable lines, converts base quantities using document rates and applies mapped receipts once. Incoming includes overdue lines, but only dated future months reduce projected purchases. Check open supply before placing new orders. Past and undated customer orders count as backlog. The most recent purchase supplier takes precedence over the catalogue default. Prices are the latest positive AUD purchase invoice unit price for that supplier, falling back to purchase orders, converted to the base unit and rounded to cents. These are estimates. The planner never places orders. The combined product, code and supplier search, 1–12 month lookback and 1, 2 or 3 month buffer also apply to Excel export.
 
 ## Continuous delivery
 

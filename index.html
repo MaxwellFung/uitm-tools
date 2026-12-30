@@ -43,13 +43,12 @@
   <div class="stock-heading">
     <div><h2>Six-month purchase plan</h2><div id="plan-period"></div></div>
     <div class="plan-controls">
-      <label>Supplier<select id="supplier"><option value="">All suppliers</option></select></label>
       <label>Lookback<select id="history"></select></label>
-      <label>Buffer<select id="buffer"><option value="1.5">1.5 months</option><option value="2" selected>2 months</option></select></label>
+      <label>Buffer<select id="buffer"><option value="1">1 month</option><option value="2" selected>2 months</option><option value="3">3 months</option></select></label>
     </div>
   </div>
   <div class="stock-toolbar">
-    <label class="stock-search"><input id="plan-search" type="search" maxlength="120" placeholder="Search code or product…" aria-label="Search purchase plan"></label>
+    <label class="stock-search"><input id="plan-search" type="search" maxlength="120" placeholder="Search code, product or supplier…" aria-label="Search purchase plan"></label>
     <span id="plan-count" class="stock-count" role="status"></span>
     <button id="plan-export" class="primary" disabled>Export Excel</button>
   </div>
