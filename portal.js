@@ -383,7 +383,7 @@ function drawCommission(result){
     .map(([k,v])=>k+' '+amount(v)).join(' + ');
    detail.replaceChildren(heading,node('strong',(parts||'No calculated payments')+' = RM '+amount(r.total)));
    const explain=r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+fmt.format(r.rate)+'% earned this month';
-   detail.append(node('p',explain+'. Each receipt uses its own invoice month’s rate.'));
+   detail.append(node('p',explain+'. The invoice month sets the rate. Commission is released once the entire invoice clears. Pending RM is an estimate.'));
    if(r.hiddenSM)detail.append(node('p','SM invoices are included in totals and hidden from the breakdown.'));
    if(r.issues.length)detail.append(node('p','Review · '+r.issues.join(' · ')));
    if(r.details.length){
@@ -423,7 +423,7 @@ function drawCommission(result){
  const bandsText=bands=>bands.map(([at,v])=>fmt.format(at)+'% → '+(v==null?'Review':fmt.format(v)+'%')).join('   ·   ');
  const rates=p.people.map((person,i)=>[person.name,person.code,bandsText(i===p.people.length-1?p.managerBands:person.bands||p.repBands)]);
  rules.append(paySection('Payment eligibility and timing',
-   node('p','At least '+p.gp+'% gross margin. Payment within '+p.window+' calendar months of invoice, including the deadline. '+(p.full?'Full payment required.':'Proportional payment unless a rule requires full payment.')),
+   node('p','At least '+p.gp+'% gross margin. Payment within '+p.window+' calendar months of invoice, including the deadline. Full settlement requires receipts and linked credits to cover all invoice lines. Only the amount after credits earns commission.'),
    node('p','Invoice-month rates apply to later collections. Unpaid and low-margin standard sales count toward the monthly target. Credits reduce sales in the credit-note month. Only excess commission already earned is reversed.'),
    node('p','Excluded agents · '+list(p.ignored)+'. Explicit replacement rules for these agents can pay the manager. Manager override exclusions · '+list(p.noOverride)),
    node('p','Rental codes · '+list(p.rentals)+'. Verify rental status · '+list(p.uncertain))),
@@ -442,7 +442,7 @@ function drawCommission(result){
 function paymentText(p){
  const text={off:'No payout',tier:'Monthly RM '+amount(p.target)+' · '+(p.bands||[]).map(([a,v])=>a+'% → '+(v==null?'Review':v+'%')).join(' · '),percent:fmt.format(p.value)+'% of receipts',unit:'RM '+fmt.format(p.value)+' per '+p.uom,
   ladder:'RM '+p.amounts.map(x=>fmt.format(x)).join(' / ')+' by '+p.uom+' in invoice order'}[p.kind];
- return text+(p.full?' · full payment':'')+(p.eligible.length?' · '+p.eligible.join(', '):'');
+ return text+(p.eligible.length?' · '+p.eligible.join(', '):'');
 }
 function scopeSummary(r){
  const labels={products:'Products',agents:'Agents',customers:'Customers',principals:'Principals',exceptProducts:'Except products',exceptCustomers:'Except customers'};
@@ -854,7 +854,7 @@ function scopeSummary(r){
    b.append(node('b',label),node('span',description),node('i','›'));list.append(b);
   }
   const names=plan.increases.map(x=>x.name+' +'+x.percent+'%');
-  item('terms','Payment eligibility',plan.gp+'% minimum margin · '+plan.window+' months · '+(plan.full?'Full payment':'Proportional payments'));
+  item('terms','Payment eligibility',plan.gp+'% minimum margin · '+plan.window+' months · Full invoice settlement');
   item('customers','Customer increases',names.join(' · ')||'No increases');
   item('pools','Annual incentives',plan.pools.length+' principal pools');
   const specialList=ctrl('div','re-list');
@@ -872,7 +872,7 @@ function scopeSummary(r){
   pane.append(heading('Payment eligibility','These conditions apply to invoices issued in '+plan.year+'.'),
    grid(field('Minimum gross margin (%)',number(plan.gp,v=>plan.gp=v,'Minimum gross margin')),
     field('Payment window (months)',number(plan.window,v=>plan.window=v,'Payment window'))),
-   field('Partial receipts',select([['share','Pay in proportion to receipts'],['full','Wait for full payment']],plan.full?'full':'share',v=>{plan.full=v==='full';changed()},'Partial receipts')),
+   hint('Partial receipts pay zero. The final receipt or linked credit that clears the entire invoice sets the payout date.'),
    hint('The invoice date starts the window. The last day counts. Missing costs and disputed allocations require review.'),
    fold('Agent and customer exclusions',tags('Excluded agent codes',plan,'ignored','None'),
    hint('An explicit replacement rule for an excluded code can still pay the manager, for example on tender sales.'),
@@ -926,8 +926,7 @@ function scopeSummary(r){
    p.amounts.forEach((v,i)=>box.append(line(node('span','#'+(i+1)),number(v,x=>p.amounts[i]=x,label+' unit '+(i+1)),button('×',()=>remove(p.amounts,i),'re-delete','Remove unit '+(i+1)))));
    box.append(button('+ Add unit',()=>{p.amounts.push(p.amounts.at(-1)??0);redraw()},'re-link'));
   }
-  if(!plan.full)box.append(toggle('Full payment required',p.full,v=>p.full=v));
-  else box.append(hint('Full payment required by eligibility settings.'));
+  box.append(hint('Full invoice settlement required for all commissions.'));
   if(p.eligible.length||p.kind==='ladder')box.append(tags('Approved payee codes',p,'eligible','All payees'),hint('Unlisted payees require review.'));
   return box;
  }

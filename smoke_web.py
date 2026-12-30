@@ -178,6 +178,12 @@ with sync_playwright() as p:
   assert position()==initial
  expect(page.locator('.pay-detail')).to_contain_text('OR no.')
  expect(page.locator('.pay-detail')).to_contain_text('OR-DEMO-')
+ page.locator('.pay-detail select').select_option(label='Pending')
+ pending_cells=page.locator('.pay-detail tbody tr').first.locator('td')
+ expect(pending_cells.nth(11)).to_have_text('0.00')
+ assert float(pending_cells.nth(12).inner_text().replace(',',''))>0
+ page.locator('.pay-detail select').select_option(label='Part paid')
+ expect(pending_cells.nth(11)).to_have_text('0.00')
  page.locator('.pay-detail select').select_option(label='Payable')
  expect(page.locator('.pay-detail')).to_contain_text('OR-DEMO-')
  expect(page.locator('#pay-month')).to_have_value('2026-12')

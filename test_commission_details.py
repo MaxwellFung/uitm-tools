@@ -56,12 +56,12 @@ class DetailsTests(TestCase):
         payments=[['2026-11-03',40,'OR-2'],['2026-11-10',40,'OR-3']]
         credits=[['2026-12-10',20,'CN-A']]
         prior=self.result(payments=payments,credits=credits)['rows'][0]
-        self.assertEqual((prior['sales'],prior['total'],prior['pending']),(100,num('2.47'),num('.62')))
+        self.assertEqual((prior['sales'],prior['total'],prior['pending']),(100,0,num('3.09')))
         self.assertEqual([d[1] for d in prior['details']],['OR-2','OR-3',''])
         after=self.result('2026-12',payments=payments,credits=credits)
         rep,mgr=after['rows']
         self.assertEqual([rep['sales'],mgr['sales'],after['pools'][0][2]],[-20,-20,80])
-        self.assertEqual([rep['total'],rep['pending'],mgr['total']],[0,0,0])
+        self.assertEqual([rep['total'],rep['pending'],mgr['total']],[num('2.47'),0,num('.82')])
         self.assertEqual(rep['details'][0][-1],'CN-A')
         self.assertIn('CN-A',self.sheet(after))
 
@@ -84,7 +84,7 @@ class DetailsTests(TestCase):
         plans[2026].full=True
         r=report({},[dict(self.invoice,**kw)],'2026-11',plans=plans)['rows'][0]
         self.assertEqual((r['total'],r['pending']),(num('.82'),0))
-        self.assertEqual([d[10] for d in r['details']],['Part paid','Credit'])
+        self.assertEqual([d[10] for d in r['details']],['Part paid','Payable'])
         self.assertEqual(self.result(credits=[['2026-11-07',100,'CN-1']])['rows'][0]['total'],0)
         self.assertTrue(self.result(credits=[['2026-11-08',101,'CN-X']])['rows'][0]['issues'])
 
@@ -121,15 +121,15 @@ class DetailsTests(TestCase):
         summary=sheets['Summary']
         def value(ref):
             return num(summary.find(f'.//{{*}}c[@r="{ref}"]/{{*}}v').text)
-        # Half-paid amounts round to 1.55 and 0.52. Pending is the remaining 1.54 and 0.51.
-        self.assertEqual([value(x+'5') for x in 'ABCD'],[num('1.19'),150,num('2.05'),0])
+        # Only the fully paid hidden invoice earns commission, less the manual adjustment.
+        self.assertEqual([value(x+'5') for x in 'ABCD'],[num('-.88'),100,num('4.12'),0])
         self.assertEqual([value('B8'),value('B9')],[r['total'] for r in result['rows']])
         self.assertEqual(summary.find('.//{*}c[@r="B8"]/{*}f').text,'SUM(I8:O8)')
         self.assertEqual(summary.find('{*}autoFilter').get('ref'),'A7:S9')
         self.assertEqual(value('E8'),2)
         self.assertEqual(value('F8'),num('.03'))
         detail=sheets['Invoice details']
-        self.assertEqual(detail.find('{*}autoFilter').get('ref'),'A4:O9')
+        self.assertEqual(detail.find('{*}autoFilter').get('ref'),'A4:P9')
         text=''.join(detail.itertext())
         for expected in ['OR-12','=Test & <note>','1.03','Pending']:
             self.assertIn(expected,text)

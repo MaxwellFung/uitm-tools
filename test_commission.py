@@ -46,11 +46,11 @@ class CommissionTests(TestCase):
     def test_payout_month(self):
         payments=[['2026-12-31',50],['2027-06-01',40],['2027-06-02',10]]
         dec=self.rows(payments=payments)[0]
-        self.assertEqual(dec['pending'],num('1.50'))
-        self.assertEqual(dec['total'],num('1.50'))
+        self.assertEqual(dec['pending'],3)
+        self.assertEqual(dec['total'],0)
         june=self.rows('2027-06',payments=payments)[0]
-        self.assertEqual(june['total'],num('1.20'))
-        self.assertEqual(june['excluded'],10)
+        self.assertEqual(june['total'],0)
+        self.assertEqual(june['excluded'],100)
         self.assertEqual(cutoff(date(2026,8,31)),date(2027,2,28))
         with self.assertRaises(ValueError):
             self.rows(payments=[['2026-12-31',101]])
@@ -108,8 +108,8 @@ class LiveCommissionTests(TestCase):
         data=live_source(records,p,'','2026-12')
         self.assertEqual(len(data['lines']),5)
         row=report(p,data['lines'],'2026-12')['rows'][0]
-        self.assertEqual(row['total'],num('1.8'))
-        self.assertEqual(len(row['issues']),4)
+        self.assertEqual(row['total'],0)  # Other lines have unresolved allocations.
+        self.assertIn('Verify payment or credit on another invoice line',row['issues'])
         self.assertEqual(data['lines'][0]['principal'],'Demo')
         prior=live_source(records,p,'2026-11','2026-12')
         self.assertNotIn('review',prior['lines'][2])
@@ -146,3 +146,50 @@ class LiveCommissionTests(TestCase):
         db.execute(Path(__file__).with_name('commission-view.sql').read_text().replace('dbo.',''))
         self.assertEqual(db.execute('SELECT DtlKey,Applied,CreditDate,CheckLink FROM UITMCommission1 ORDER BY DtlKey').fetchall(),
                          [(2,80,'20260402',0),(3,None,'20260402',0)])
+
+
+class InvoiceSettlementTests(TestCase):
+    def setUp(self):
+        CommissionTests.setUp(self)
+        self.p['targets']={'Demo':[11000]}
+        self.p['group_target']=11000
+        self.sale=dict(self.line,net=10000,cost=7000,date='2026-06-01',
+                       payments=[['2026-06-15',3000,'OR1'],['2026-07-10',5000,'OR2'],['2026-08-20',2000,'OR3']])
+
+    def test_split_months(self):
+        for month in ('2026-06','2026-07'):
+            r=report(self.p,[self.sale],month)['rows'][0]
+            self.assertEqual((r['total'],r['pending'],r['base']),(0,200,0))
+            self.assertTrue(all(d[11]==0 for d in r['details']))
+        r=report(self.p,[self.sale],'2026-08')['rows'][0]
+        self.assertEqual((r['total'],r['pending'],r['base']),(200,0,10000))
+        self.assertEqual(r['details'][0][1],'OR3')
+        self.assertEqual(report(self.p,[self.sale],'2026-09')['rows'][0]['total'],0)
+
+    def test_9000_paid_1000_credit(self):
+        for credit_day,pay_day in [('2026-07-12','2026-08-20'),('2026-08-20','2026-07-12')]:
+            line=dict(self.sale,credits=[[credit_day,1000,'CN']],payments=[[pay_day,9000,'OR']])
+            self.assertEqual(report(self.p,[line],'2026-07')['rows'][0]['total'],0)
+            result=report(self.p,[line],'2026-08')
+            self.assertEqual(result['standardCollections'],9000)
+            r=result['rows'][0]
+            self.assertEqual((r['total'],r['base'],r['pending']),(180,9000,0))
+            self.assertEqual(r['details'][0][7],'2026-08-20')
+
+    def test_whole_invoice_including_low_margin(self):
+        a=dict(self.sale,net=6000,cost=3000,payments=[['2026-06-05',6000,'OR1']])
+        b=dict(self.sale,line=2,net=4000,cost=3800,payments=[['2026-08-01',4000,'OR2']])
+        for month in ('2026-06','2026-07'):
+            self.assertEqual(report(self.p,[a,b],month)['rows'][0]['total'],0)
+        result=report(self.p,[b,a],'2026-08')
+        self.assertEqual([r['total'] for r in result['rows']],[120,30])
+        self.assertEqual(result['rows'][0]['details'][0][1],'OR2')
+        self.assertEqual(result['rows'][0]['excluded'],4000)
+        self.assertEqual(report(self.p,[a,dict(b,cost=2000)],'2026-08')['rows'][0]['total'],200)
+
+    def test_deadline_and_credit_only(self):
+        for day,expected in [('2026-12-01',200),('2026-12-02',0)]:
+            sale=dict(self.sale,payments=[['2026-07-01',9999,'OR1'],[day,1,'OR2']])
+            self.assertEqual(report(self.p,[sale],'2026-12')['rows'][0]['total'],expected)
+        credited=dict(self.sale,payments=[],credits=[['2026-07-01',10000,'CN']])
+        self.assertEqual(report(self.p,[credited],'2026-07')['rows'][0]['total'],0)

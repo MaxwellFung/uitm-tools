@@ -50,7 +50,16 @@ for allocations, their monthly targets and year-to-date machine positions.
 Use one row per invoice line, positive RM net of tax, total historical line
 cost, and each allocated receipt exactly once. Supply integer units for machine
 sales, verified tests for reagents and a boolean rental flag for leases.
-Amounts use the invoice month's rate and cumulative half-up rounding.
+Every commission component waits for full settlement of all positive lines
+for the same customer and invoice, including lines ineligible for commission.
+The invoice month's rate applies. Partial receipts pay zero. Pending RM shows
+the entire estimated award after credits and is separate from Commission RM.
+The last receipt or linked credit clearing the balance sets the payout date.
+Settlement after the collection deadline earns zero. Fully credited invoices
+earn zero. Later returns reverse only the excess at the original rates.
+Use the invoice detail base for the settled line, not as a sum of OR amounts.
+Legacy proportional-payment settings no longer apply. Historical reports
+recalculate, so reconcile previously issued payments before using these totals.
 Record signed commission corrections separately for each affected payee.
 Annual incentive pools are indicative and excluded from payouts.
 Unknown tiers, costs and missing rates require review. The source month list
@@ -119,8 +128,7 @@ and Excel after preview and publication. Drafts leave the published report uncha
 
 Open **Other rules** for the remaining settings.
 
-- **Eligibility.** Define the minimum gross margin, collection window and payment
-  timing. Standard sales contribute to targets before margin and payment checks.
+- **Eligibility.** Define the minimum gross margin and collection window. Standard sales contribute to targets before margin and payment checks.
   Explicit replacement rules for excluded agents can pay the manager.
 - **Special rules.** A sale must match every filled filter. Values in a field are
   alternatives, matched exactly without case sensitivity. The first matching
