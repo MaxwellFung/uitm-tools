@@ -294,6 +294,7 @@ payMonth.onchange=()=>{payPeriod=payMonth.value;loadCommission()};
 payExport.onclick=()=>loadCommission(true);
 async function loadCommission(exporting=false){
  const id=++paySeq;
+ let stage='connection';
  const status=$('pay-status');
  payExport.disabled=payMonth.disabled=true;
  if(!exporting)payContent.replaceChildren();
@@ -304,7 +305,7 @@ async function loadCommission(exporting=false){
   if(id!==paySeq)return;
   if(response.status===401){signout();$('error').textContent='Session expired. Sign in again.';return}
   if(!response.ok){
-   const err=await response.json();
+   const err=await response.json().catch(()=>({detail:'Commission request failed (HTTP '+response.status+').'}));
    if(id!==paySeq)return;
    status.textContent=typeof err.detail==='string'?err.detail:'Check commission settings.';
    return;
@@ -315,14 +316,16 @@ async function loadCommission(exporting=false){
    a.download='UITM-commission-'+payPeriod+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
    status.textContent='';return;
   }
+  stage='response';
   const result=await response.json();if(id!==paySeq)return;
+  stage='display';
   payPeriod=result.period;
   payMonth.replaceChildren(...result.months.map(m=>new Option(
     new Date(m+'-01T00:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'}),m)));
   payMonth.value=payPeriod;status.textContent='';
   drawCommission(result);
  }catch(e){
-  if(id===paySeq)status.textContent='Unable to load commissions. Reopen this tab to retry.';
+  if(id===paySeq)status.textContent='Commission '+stage+' failed ('+e.name+'). Reopen this tab to retry.';
  }finally{
   if(id===paySeq){payMonth.disabled=!payMonth.length;payExport.disabled=!payContent.children.length}
  }

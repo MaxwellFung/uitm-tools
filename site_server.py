@@ -173,8 +173,19 @@ def commission_month():
 
 @app.post('/api/commission',dependencies=[Depends(authorize)])
 def commission_report(period:str='', export:bool=False):
+    stage=['initialization']
+    try:
+        return build_commission(period,export,stage)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503,f'Commission {stage[0]} failed ({type(exc).__name__}).') from exc
+
+
+def build_commission(period,export,stage):
     import json
     demo = getattr(api,'preview',False) and commission_preview is not None
+    stage[0]='policy'
     current=commission_month()
     live=False
     if demo:
@@ -184,6 +195,7 @@ def commission_report(period:str='', export:bool=False):
             policy=json.loads((commission_dir/'commission-policy.json').read_text('utf-8-sig'))
         except (OSError,ValueError):
             raise HTTPException(503,'Commission policy unavailable.')
+    stage[0]="module"
     try:
         from commission import report,workbook,live_source
     except ImportError:
@@ -197,19 +209,22 @@ def commission_report(period:str='', export:bool=False):
                 raise HTTPException(503,'Cannot read the imported commission ledger.')
         else:
             live=True
+            stage[0]="connection"
             try:
                 with closing(api.connect()) as db:
                     db.timeout=40
                     cur=db.cursor()
                     api.verify(cur)
+                    stage[0]="query"
                     cur.execute("""SELECT DocNo,DocDate,DebtorCode,SalesAgent,DtlKey,ItemCode,ItemBrand,
                         UOM,Qty,LocalSubTotalExTax,LocalTotalCost,PaidOn,Allocation,Applied,CreditDate,CheckLink
                         FROM dbo.UITMCommission1""")
+                    stage[0]="allocation"
                     source=live_source(cur,policy,period,current)
             except Exception as exc:
-                print('Commission read failed:',type(exc).__name__,flush=True)
-                raise HTTPException(503,'Check the AutoCount commission view and receipt allocations.')
+                raise HTTPException(503,f'Commission {stage[0]} failed ({type(exc).__name__}).') from exc
     try:
+        stage[0]='period'
         months=sorted({m for m in source['months'] if m <= current and m[:4] in ('2026','2027')
                        and len(m)==7 and m[4]=='-' and '01'<=m[5:]<='12' and m[5:].isdigit()})
         if not months:
@@ -217,6 +232,7 @@ def commission_report(period:str='', export:bool=False):
         period=period or months[-1]
         if period not in months:
             raise HTTPException(422,'Select an available commission month.')
+        stage[0]="calculation"
         result=report(policy,source['lines'],period,source.get('adjustments',[]))
         label='Sample transactions' if demo else 'Imported ledger'
         if live:
@@ -227,10 +243,46 @@ def commission_report(period:str='', export:bool=False):
             result['notes'].append('Annual pools use matching item brands only. Sales targets include invoiced amounts before credit adjustments.')
         result.update(months=months,demo=demo,source=label)
         if export:
+            stage[0]='export'
             return Response(workbook(result),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        return result
-    except (ImportError,KeyError,ValueError,IndexError,TypeError,ArithmeticError):
-        raise HTTPException(503,'Check the commission module, policy and payment allocations.')
+        stage[0]='serialization'
+        from decimal import Decimal
+        def number(value):
+            if isinstance(value, Decimal):
+                return float(value)
+            raise TypeError('Unsupported commission value')
+        return Response(json.dumps(result,default=number,allow_nan=False,separators=(',',':')),
+                        media_type='application/json')
+    except (ImportError,KeyError,ValueError,IndexError,TypeError,ArithmeticError) as exc:
+        raise HTTPException(503,f'Commission {stage[0]} failed ({type(exc).__name__}).') from exc
+
+
+# Probe once on startup. Health requests never query SQL or return report data.
+commission_status='starting'
+
+def check_commission():
+    global commission_status
+    stage=['initialization']
+    try:
+        build_commission('',False,stage)
+    except Exception:
+        commission_status=stage[0]
+    else:
+        commission_status='ready'
+
+
+def start_commission_check():
+    from threading import Thread
+    if not getattr(api,'preview',False):
+        Thread(target=check_commission,daemon=True).start()
+
+
+app.router.add_event_handler('startup',start_commission_check)
+
+
+@app.get('/health/commission',include_in_schema=False)
+def commission_health():
+    return {'startup':commission_status}
 
 
 @app.get('/api/forecast',dependencies=[Depends(authorize)])
