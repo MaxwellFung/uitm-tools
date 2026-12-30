@@ -382,13 +382,15 @@ function drawCommission(result){
    detail.replaceChildren(heading,node('strong',(parts||'No calculated payments')+' = RM '+amount(r.total)));
    const explain=r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+fmt.format(r.rate)+'% earned this month';
    detail.append(node('p',explain+'. Each receipt uses its own invoice month’s rate.'));
+   if(r.hiddenSM)detail.append(node('p','SM invoices are included in totals and hidden from the breakdown.'));
    if(r.issues.length)detail.append(node('p','Review · '+r.issues.join(' · ')));
    if(r.details.length){
     const select=node('select');select.setAttribute('aria-label','Filter invoice details');
-    for(const s of ['All entries',...new Set(r.details.map(d=>d[9]))])select.add(new Option(s,s));
+    const statusIndex=result.detailHead.indexOf('Status');
+    for(const s of ['All entries',...new Set(r.details.map(d=>d[statusIndex]))])select.add(new Option(s,s));
     const entries=node('div');
     select.onchange=()=>entries.replaceChildren(payTable(result.detailHead,
-      r.details.filter(d=>!select.selectedIndex||d[9]===select.value)));
+      r.details.filter(d=>!select.selectedIndex||d[statusIndex]===select.value)));
     select.onchange();detail.append(select,entries);
    }
   };
@@ -420,12 +422,15 @@ function drawCommission(result){
  const rates=p.people.map((person,i)=>[person.name,person.code,bandsText(i===p.people.length-1?p.managerBands:person.bands||p.repBands)]);
  rules.append(paySection('Payment eligibility and timing',
    node('p','At least '+p.gp+'% gross margin. Payment within '+p.window+' calendar months of invoice, including the deadline. '+(p.full?'Full payment required.':'Proportional payment unless a rule requires full payment.')),
-   node('p','Invoice-month rates apply to later collections. Unpaid and low-margin standard sales count toward the monthly target. Credits require review.'),
+   node('p','Invoice-month rates apply to later collections. Unpaid and low-margin standard sales count toward the monthly target. Credits reduce sales in the credit-note month. Only excess commission already earned is reversed.'),
    node('p','Excluded agents · '+list(p.ignored)+'. Explicit replacement rules for these agents can pay the manager. Manager override exclusions · '+list(p.noOverride)),
    node('p','Rental codes · '+list(p.rentals)+'. Verify rental status · '+list(p.uncertain))),
   paySection('Sales checkpoints · achievement → commission',payTable(['Name','Agent','Checkpoints'],rates)),
   paySection('Monthly targets · '+period,payTable(['Name','Monthly target (RM)'],rows.map(r=>[r.name,r.target??'Pending'])),
     ...(Object.keys(p.targets).length?[payTable(['Principal',...p.people.slice(0,-1).map(x=>x.name)],Object.entries(p.targets).map(([k,v])=>[k,...p.people.slice(0,-1).map((_,i)=>v[i]??null)]))]:[])));
+ if(p.increases.length)rules.append(paySection('Customer increases',
+  node('p','Applied to commission for the sales rep and manager, before rounding. Sales and targets stay the same.'),
+  payTable(['Customer','Code','Increase','Multiplier'],p.increases.map(x=>[x.name,x.customer,fmt.format(x.percent)+'%',fmt.format(1+x.percent/100)+'×']))));
  for(const r of p.specials.filter(x=>x.enabled)){
   rules.append(paySection(r.name+' · '+(r.mode==='add'?'Additional':'Replaces standard'),
    node('p',scopeSummary(r)),node('p','Sales rep · '+paymentText(r.rep)),node('p','Manager · '+paymentText(r.manager))));
@@ -593,14 +598,14 @@ function scopeSummary(r){
    nav.append(b);jump.add(new Option(label,id));
   }
   nav.append(node('small','Core rules'));
-  item('sales','Sales checkpoints');item('people','People & targets');item('terms','Eligibility');
+  item('sales','Sales checkpoints');item('people','People & targets');item('terms','Eligibility');item('customers','Customer increases');
   nav.append(node('small','Special rules'));
   plan.specials.forEach((r,i)=>item('rule'+i,(r.enabled?'':'Off · ')+r.name));
   const add=button('+ Add rule',newRule,'re-add');nav.append(add);jump.add(new Option('+ Add rule','add'));
   nav.append(node('small','Annual'));item('pools','Incentive pools');item('history','Version history');
   jump.value=section;jump.onchange=()=>jump.value==='add'?newRule():go(jump.value);
   if(section.startsWith('rule'))special(Number(section.slice(4)));
-  else ({sales,people,terms,pools,history:historyPane})[section]();
+  else ({sales,people,terms,customers,pools,history:historyPane})[section]();
   pane.querySelectorAll('details').forEach((d,i)=>{if(opened[i])d.open=true});
   controls();pane.scrollTop=top;
  }
@@ -716,6 +721,24 @@ function scopeSummary(r){
    tags('Products needing rental verification',plan,'uncertain','None'),
    hint('Separate codes with commas. A confirmed rental takes precedence over rental verification.'));
  }
+ function customers(){
+  pane.append(heading('Customer increases','Increase the calculated commission on every matching invoice for the sales rep and manager. Sales and targets stay the same.'));
+  if(plan.increases.length){
+   pane.append(table(['Customer','AutoCount code','Increase (%)','Multiplier',''],plan.increases.map((r,i)=>{
+    const factor=node('strong');
+    const update=()=>{factor.textContent=r.percent>0?fmt.format(1+r.percent/100)+'×':'—'};
+    update();
+    return [input(r.name,v=>r.name=v,'Customer name '+(i+1)),
+      input(r.customer,v=>r.customer=v.trim().toUpperCase(),'Customer code '+(i+1)),
+      number(r.percent,v=>{r.percent=v;update()},'Increase percentage '+(i+1)),
+      factor,button('×',()=>remove(plan.increases,i),'re-delete','Remove customer '+(i+1))];
+   })));
+  }
+  pane.append(button('+ Add customer',()=>{
+   plan.increases.push({name:'',customer:'',percent:null});redraw();
+   pane.querySelector('tbody tr:last-child input').focus();
+  },'re-link'),hint('Use one row per customer code. A 3% increase turns RM 100 in commission into RM 103. The invoice year determines the increase.'));
+ }
  function newRule(){
   const empty=()=>({kind:'off',value:0,uom:'UNIT',amounts:[],full:false,eligible:[]});
   plan.specials.push({name:'New rule',enabled:true,channel:'any',mode:'replace',products:[],customers:[],agents:[],principals:[],exceptCustomers:[],exceptProducts:[],rep:{...empty(),kind:'percent'},manager:empty()});
@@ -825,7 +848,7 @@ function scopeSummary(r){
   const original=book.plans[plan.year];
   const summaryChanges=[];
   if(original){
-   const labels={people:'People or monthly targets',repBands:'Default sales checkpoints',managerBands:'Manager checkpoints',window:'Payment window',full:'Partial payments',gp:'Minimum margin',ignored:'Excluded agents',noOverride:'Override exclusions',rentals:'Rentals',uncertain:'Rental review',pools:'Annual pools',targets:'Principal targets',memo:'Annual notes'};
+   const labels={increases:'Customer increases',people:'People or monthly targets',repBands:'Default sales checkpoints',managerBands:'Manager checkpoints',window:'Payment window',full:'Partial payments',gp:'Minimum margin',ignored:'Excluded agents',noOverride:'Override exclusions',rentals:'Rentals',uncertain:'Rental review',pools:'Annual pools',targets:'Principal targets',memo:'Annual notes'};
    for(const [k,label] of Object.entries(labels))if(JSON.stringify(original[k])!==JSON.stringify(plan[k]))summaryChanges.push(label);
    const prev=original.specials.map(x=>x.name),next=plan.specials.map(x=>x.name);
    for(const name of new Set([...prev,...next])){

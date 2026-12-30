@@ -119,3 +119,40 @@ Back it up along with the private input files. Each YYYY.json holds draft and
 version history. A same-directory atomic replacement commits each change. The
 startup health check tests write access with an empty temporary file.
 The preview server uses temporary storage that disappears when it stops.
+
+## Customer increases and receipt detail
+
+Run Enable-CommissionDetails.ps1 once on DB-SERVER as the SQL administrator,
+with Customer (exact debtor code), Name and Increase (percentage). The installer
+creates dbo.UITMCommission2 and grants the existing reader SELECT on that view.
+It verifies the OR allocation keys and writes the initial increase in the private
+commission-customers.json file. It preserves the original view and accounting
+data. Reopening Commission picks up the new view without a service restart.
+Until then, the original view has no OR numbers or amounts for credits. The
+report flags that limitation and holds credited invoices for review.
+
+The Customer increases section under Manage rules applies the invoice year's
+percentage to every calculated rep and manager commission before cumulative
+rounding. Each debtor code can have one increase. Sales, targets, manual
+adjustments and annual pools stay unchanged. Existing annual rules without a
+customer setting inherit the setup list. An explicitly published list, including
+an empty one, takes priority. New years copy the selected year's list.
+
+The website and Excel breakdowns omit SM-prefixed invoices while totals retain
+them. An imported payment accepts an optional third field for its OR number.
+An invoice line may also contain credits such as
+`"credits": [["2027-01-08", 20, "CN-1"]]`. Each amount is positive.
+
+Credit notes reduce qualifying sales, product volume in RM and annual sales in
+the month issued. Original invoice-month rates apply to receipts and reversals.
+A credit reduces outstanding money first. Commission on previously paid amounts
+above the new balance is reversed in the credit month. A full-payment rule
+settles on the reduced net amount when cleared by the deadline. Partial returns
+prorate the original award by value and do not renumber progressive unit awards.
+Do not also post a manual adjustment for the same reversal.
+
+The view prefers original sales document links. If incomplete it uses verified
+AR allocations that reconcile to the credit total, never both for the same note.
+Unmatched returns with a mapped agent and product reduce qualifying sales but
+require review of any paid commission. Check unmatched agents, questionable
+allocations, missing costs and credits exceeding the original line before payout.

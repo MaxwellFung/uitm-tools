@@ -66,6 +66,8 @@ def sample_commission():
             add(0,200000,'LS 001',units=1)
         if m==5:
             add(2,4000,paid=[['2026-12-10',4000]])
+    for line in lines:
+        line['payments']=[[day,value,f'OR-{line["invoice"]}-{n}'] for n,(day,value) in enumerate(line['payments'],1)]
     return p,dict(lines=lines,months=[f'{2026+m//12}-{m%12+1:02}' for m in range(24)])
 
 

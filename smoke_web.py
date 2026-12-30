@@ -161,7 +161,10 @@ with sync_playwright() as p:
  for i in (0,1,1,0):
   page.locator('.pay-main button').nth(i).click()
   assert position()==initial
- expect(page.locator('.pay-detail')).to_contain_text('DEMO-')
+ expect(page.locator('.pay-detail')).to_contain_text('OR no.')
+ expect(page.locator('.pay-detail')).to_contain_text('OR-DEMO-')
+ page.locator('.pay-detail select').select_option(label='Payable')
+ expect(page.locator('.pay-detail')).to_contain_text('OR-DEMO-')
  expect(page.locator('#pay-month')).to_have_value('2026-12')
  expect(page.locator('#pay-month option')).to_have_count(24)
  page.select_option('#pay-month','2027-12')
@@ -179,7 +182,7 @@ with sync_playwright() as p:
  expect(page.locator('.pay-main tbody tr')).to_have_count(9)
  with page.expect_download() as download:page.click('#pay-export')
  workbook=ZipFile(download.value.path()).read('xl/worksheets/sheet1.xml').decode()
- assert '2026-11' in workbook and 'Sample transactions' in workbook
+ assert '2026-11' in workbook and 'Sample transactions' in workbook and 'OR-DEMO-' in workbook
  # Shared drafts, preview locking and publication exercise only the temporary demo store.
  assert page.request.get(commission_url+'/rules').status==401
  assert page.request.post(commission_url+'/rules',data={'action':'publish','year':2028,'revision':'x'}).status==401
@@ -202,6 +205,12 @@ with sync_playwright() as p:
  editor.get_by_label('Monthly target for '+policy['names'][0],exact=True).fill('654321')
  rule_click('Eligibility')
  editor.get_by_label('Minimum gross margin',exact=True).fill('12')
+ rule_click('Customer increases')
+ rule_click('+ Add customer')
+ editor.get_by_label('Customer name 1',exact=True).fill('Demo Agency')
+ editor.get_by_label('Customer code 1',exact=True).fill('Sample 1')
+ editor.get_by_label('Increase percentage 1',exact=True).fill('3')
+ expect(editor.locator('.re-table')).to_contain_text('1.03×')
  rule_click('+ Add rule')
  editor.get_by_label('Rule name',exact=True).fill('Equipment incentive')
  editor.get_by_label('Product codes',exact=True).fill('EQ-1, EQ-2')
@@ -225,6 +234,7 @@ with sync_playwright() as p:
  expect(page.locator('#pay-month option')).to_have_count(36)
  expect(page.locator('#pay-month')).to_have_value('2028-01')
  expect(page.locator('.pay-main')).to_contain_text('Equipment incentive')
+ expect(page.locator('.pay-rules')).to_contain_text('Demo Agency')
  expect(page.locator('.pay-main')).to_contain_text('654,321.00')
  with page.expect_download() as download:page.click('#pay-export')
  published=ZipFile(download.value.path()).read('xl/worksheets/sheet1.xml').decode()

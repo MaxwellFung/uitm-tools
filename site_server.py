@@ -218,6 +218,9 @@ def read_policy():
         schedule=commission_dir/'commission-targets.json'
         if schedule.is_file():
             policy['monthly_targets']=json.loads(schedule.read_text('utf-8-sig'))
+        customers=commission_dir/'commission-customers.json'
+        if customers.is_file():
+            policy['increases']=json.loads(customers.read_text('utf-8-sig'))
         if 'targets_by_year' not in policy:
             policy['targets_by_year']={'2027':dict(targets=policy['targets'],group_target=policy.get('group_target'))}
         return policy
@@ -240,6 +243,16 @@ def rule_state():
         for path in store.glob('[0-9][0-9][0-9][0-9].json'):
             year=int(path.stem)
             saved=json.loads(path.read_text('utf8'))
+            # Older versions have no customer settings. Explicitly removing
+            # every increase on a newer version leaves an empty list.
+            def upgrade(data):
+                data.setdefault('increases',policy.get('increases',[]))
+            for entry in saved['versions']:
+                upgrade(entry['rules'])
+                if 'original' in entry:
+                    upgrade(entry['original'])
+            if saved.get('draft'):
+                upgrade(saved['draft'])
             history[year]=saved['versions']
             if saved.get('draft'):
                 drafts[year]=saved['draft']
@@ -293,11 +306,16 @@ def get_receipts(policy,period,current,stage):
             cur=db.cursor()
             api.verify(cur)
             stage[0]='query'
-            cur.execute("""SELECT DocNo,DocDate,DebtorCode,SalesAgent,DtlKey,ItemCode,ItemBrand,
-                UOM,Qty,LocalSubTotalExTax,LocalTotalCost,PaidOn,Allocation,Applied,CreditDate,CheckLink
-                FROM dbo.UITMCommission1""")
+            extended=cur.execute("SELECT OBJECT_ID(N'dbo.UITMCommission2',N'V')").fetchone()[0]
+            query="""SELECT DocNo,DocDate,DebtorCode,SalesAgent,DtlKey,ItemCode,ItemBrand,
+                UOM,Qty,LocalSubTotalExTax,LocalTotalCost,PaidOn,Allocation,Applied,CreditDate,CheckLink"""
+            cur.execute(query+(',ReferenceNo,RecordKind FROM dbo.UITMCommission2' if extended else
+                               ' FROM dbo.UITMCommission1'))
             stage[0]='allocation'
-            return live_source(cur,policy,period,current),'AutoCount (provisional)'
+            source=live_source(cur,policy,period,current)
+            if not extended:
+                source['notes'].append('Server update required. OR numbers and credit amounts are unavailable. Credited invoices are held for review.')
+            return source,'AutoCount (provisional)'
     except Exception as exc:
         raise HTTPException(503,f'Commission {stage[0]} failed ({type(exc).__name__}).') from exc
 
@@ -321,10 +339,11 @@ def build_commission(period,export,stage):
     stage[0]='calculation'
     year=int(period[:4])
     result=report(policy,source['lines'],period,source.get('adjustments',[]),plans=plans)
+    result['notes'].extend(source.get('notes',[]))
     if future:
         result['notes'].append('Future collection month. Sales and commissions will update when the month begins.')
     if label.startswith('AutoCount'):
-        result['notes'].append('Only linked receipts from January 2026 are included. Check credits, prepayments and missing costs before payout.')
+        result['notes'].append('Only linked receipts from January 2026 are included. Check unresolved allocations, prepayments and missing costs before payout.')
     if result['rows'][-1]['target'] is None:
         result['notes'].append('Manager override requires a confirmed group target.')
     version=len(history.get(year,[]))
@@ -375,7 +394,7 @@ def preview_rules(policy,plans,candidate,period):
     def simulate(config):
         result=report(policy,source['lines'],period,source.get('adjustments',[]),plans=config)
         return dict(rows=[{k:row[k] for k in ('agent','name','target','rate','sales','total','pending','issues')}
-                          for row in result['rows']],notes=result['notes'],pools=result['pools'])
+                          for row in result['rows']],notes=result['notes']+source.get('notes',[]),pools=result['pools'])
     # Compare the same transactions. Older invoices keep their original plans.
     before=simulate(plans)
     after=simulate({**plans,year:candidate.model_copy(update={'year':year})})

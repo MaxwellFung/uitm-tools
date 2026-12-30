@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from excel import stock_xlsx
 
-DETAIL = ['Invoice','Date','Customer','Item','Type','GP %','Paid on','Base RM','Calculation','Status','Commission RM']
+DETAIL = ['Invoice','OR no.','Date','Customer','Item','Type','GP %','OR / CN date','Base RM','Calculation','Status','Commission RM','Credit note']
 Amount = Annotated[float, Field(ge=0,le=1e12)]
 Percent = Annotated[float, Field(ge=0,le=100)]
 Label = Annotated[str, Field(min_length=1,max_length=100,pattern=r'^[^\x00-\x1f]+$')]
@@ -86,6 +86,12 @@ def check_steps(steps, title, start=True):
         raise ValueError(f'{title} checkpoints must increase without duplicates.')
 
 
+class CustomerIncrease(Settings):
+    customer:Label
+    name:Label
+    percent:Annotated[float, Field(gt=0,le=100)]
+
+
 class AnnualRules(Settings):
     year:int=Field(ge=2000,le=2199)
     people:list[Person]=Field(min_length=2,max_length=150)
@@ -98,6 +104,7 @@ class AnnualRules(Settings):
     noOverride:Codes
     rentals:Codes
     uncertain:Codes
+    increases:list[CustomerIncrease]=Field(default_factory=list,max_length=500)
     specials:list[Special]=Field(max_length=60)
     pools:list[Pool]=Field(max_length=200)
     targets:dict[Label,list[Amount | None]]=Field(default_factory=dict,max_length=200)
@@ -115,6 +122,8 @@ class AnnualRules(Settings):
                 check_steps(p.bands,p.name)
         if any(len(v)>len(codes)-1 for v in self.targets.values()):
             raise ValueError('Check the number of principal targets.')
+        if len({r.customer.casefold() for r in self.increases})!=len(self.increases):
+            raise ValueError('Use one commission increase per customer code.')
         labels={'standard','override','adjustment','__proto__','constructor','prototype'}
         for r in self.specials:
             if r.name.casefold() in labels:
@@ -187,6 +196,7 @@ def initial_rules(policy):
                for name,t26,low,high,t27,award in policy['annual']]
         rules=AnnualRules(year=year,people=people,repBands=initial_bands(year),
             managerBands=initial_bands(year,manager=True),targets=table,pools=pools,
+            increases=policy.get('increases',[]),
             ignored=list(dict.fromkeys([*policy['nil'],'TENDER 999'])),
             noOverride=[] if old else policy['excluded'],rentals=policy.get('rental_items',[]),
             uncertain=['LS 002-L'],
@@ -254,12 +264,81 @@ def special_amount(payment,line,counts,bucket,code,net,volume):
     return full,f'Units {start+1}–{counts[bucket]} · RM {full}'
 
 
+def credit_events(line,end):
+    """Dated reductions in the balance. A credit never counts as an OR payment."""
+    credits=[]
+    total=0
+    for day,amount,ref in sorted(line.get('credits',[])):
+        when=date.fromisoformat(day)
+        if when>end:
+            continue
+        amount=num(amount)
+        if amount<=0 or total+amount>line['net'] or when<line['date']:
+            line['review']='Check credit allocation '+ref
+            continue
+        credits.append((when,amount,ref))
+        total+=amount
+    return credits
+
+
+def collection_events(line,first,end,due):
+    # Compute cumulative eligible payment before and after each document. Only
+    # reverse previously earned money if a credit cuts into the paid portion.
+    timeline=[(day,0,value,ref) for day,value,ref in line['credits']]
+    for entry in line['payments']:
+        day,value,*refs=entry
+        when=date.fromisoformat(day)
+        if when<=end:
+            timeline.append((when,1,num(value),refs[0] if refs else ''))
+    net=line['net']
+    paid=eligible=settled=num(0)
+    balance=net
+    events=[]
+    for when,is_payment,value,ref in sorted(timeline):
+        before=min(eligible,balance)
+        previous=settled
+        if is_payment:
+            if value<=0 or paid+value>net or when<line['date']:
+                raise ValueError('Invalid payment allocation')
+            paid+=value
+            if when<=due:
+                eligible+=value
+            state='Payable' if when<=due else 'Late'
+        else:
+            balance-=value
+            state='Credit'
+        after=min(eligible,balance)
+        if when<=due and eligible>=balance:
+            settled=balance
+        else:
+            settled=min(settled,balance)
+        if when>=first:
+            events.append((when.isoformat(),value if is_payment else -value,state,
+                           ref if is_payment else '',ref if not is_payment else '',
+                           before,after,previous,settled))
+    if paid<balance and (due>=first or line['date']>=first):
+        state='Pending' if end<=due else 'Expired'
+        events.append(('',balance-paid,state,'','',paid,balance,settled,balance))
+    if line.get('unverified') and (events or line['date'].year==first.year):
+        events=[event for event in events if event[2] not in ('Pending','Expired')]
+        for day,amount,ref in line['unverified']:
+            events.append((day,amount,'Review',ref,'',0,0,0,0))
+    elif line.get('review') and not events and line['date'].year==first.year:
+        events.append(('',net,'Review','','',0,0,0,0))
+    return events
+
+
+def visible_invoice(invoice):
+    return not invoice.strip().upper().startswith('SM')
+
+
 def report(policy, lines, period, adjustments=(), *, plans=None):
     plans=initial_rules(policy) if plans is None else plans
     first=date.fromisoformat(period+'-01')
     end=first.replace(day=monthrange(first.year,first.month)[1])
     plan=plans[first.year]
     roster={y:{p.code.upper():i for i,p in enumerate(cfg.people)} for y,cfg in plans.items()}
+    increases={year:{r.customer.casefold():r for r in cfg.increases} for year,cfg in plans.items()}
     def position(cfg,code):
         return roster[cfg.year].get(code.upper())
     manager=plan.people[-1].code.upper()
@@ -283,6 +362,9 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         if ident in seen or line['net']<=0:
             raise ValueError('Duplicate line or nonpositive base')
         seen.add(ident)
+        line['credits']=credit_events(line,end)
+        movements=[(d.replace(day=1),-line['net'] if line.get('creditOnly') else line['net'])]
+        movements.extend((when.replace(day=1),-value) for when,value,_ in line['credits'])
         agent=line['agent'].upper()
         boss=cfg.people[-1].code.upper()
         rental=line.get('rental') or contains(cfg.rentals,line['item'])
@@ -304,13 +386,16 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
             notes.add(f"Overlapping rules. {replacements[0].name} takes priority over {replacements[1].name}.")
         if not replacements:
             if rep:
-                sales[rep,d.replace(day=1)]+=line['net']
+                for month,amount in movements:
+                    sales[rep,month]+=amount
                 recipients.append((rep,'Standard',None))
             if not contains(cfg.noOverride,line['customer']):
-                sales[boss,d.replace(day=1)]+=line['net']
+                for month,amount in movements:
+                    sales[boss,month]+=amount
                 recipients.append((boss,'Override',None))
-            if d.year==first.year:
-                annual[line['principal'].casefold()]+=line['net']
+            for month,amount in movements:
+                if month.year==first.year:
+                    annual[line['principal'].casefold()]+=amount
         for r in replacements[:1]+[r for r in selected if r.mode=='add']:
             if rep and r.rep.kind!='off':
                 recipients.append((rep,r.name,r.rep))
@@ -318,7 +403,8 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                 recipients.append((boss,r.name,r.manager))
         for code,part,payment in recipients:
             if payment and payment.kind=='tier':
-                volumes[code,part,d.replace(day=1)]+=line['net']
+                for month,amount in movements:
+                    volumes[code,part,month]+=amount
         ledger.append((line,recipients))
 
     def earned(code,d):
@@ -349,22 +435,17 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         cfg=plans[d.year]
         due=cutoff(d,cfg.window)
         gp=None if line.get('cost') is None else (net-num(line['cost']))*100/net
-        events=[]
-        paid=num(0)
-        for day,value in sorted(line['payments']):
-            when=date.fromisoformat(day)
-            if when>end:
-                continue
-            value=num(value)
-            if value<=0 or paid+value>net or when<d:
-                raise ValueError('Invalid payment allocation')
-            if when>=first:
-                events.append((day,paid,value,'Late' if when>due else 'Payable'))
-            paid+=value
-        if paid<net and (due>=first or d>=first):
-            events.append(('',paid,net-paid,'Pending' if end<=due else 'Expired'))
-        if line.get('review') and (events or d.year==first.year):
-            events=[(line.get('prepayment',''),0,net,'Review')]
+        if line.get('creditOnly'):
+            if d>=first:
+                for code,part,_ in recipients:
+                    row=rows[code]
+                    issue='Check commission reversal for '+line['creditOnly']
+                    if issue not in row['issues']:
+                        row['issues'].append(issue)
+                    row['details'].append(['','','',line['customer'],line['item'],part,None,d.isoformat(),
+                                           -net,issue,'Review',None,line['creditOnly']])
+            continue
+        events=collection_events(line,first,end,due)
         # A stacked bonus shares the same underlying receipt as the standard payout.
         excluded=set()
         for code,part,payment in recipients:
@@ -378,50 +459,57 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                 formula=f'Base × {pct}%' if pct is not None else 'Missing rate or target'
             if not events:
                 continue
+            increase=increases[d.year].get(line['customer'].strip().casefold())
+            if increase and full is not None:
+                factor=1+num(increase.percent)/100
+                full*=factor
+                formula+=f' × {factor} ({increase.name} +{increase.percent:g}%)'
             if part not in parts:
                 parts.append(part)
             if code not in rows:
                 add_person(cfg.people[position(cfg,code)],True)
             row=rows[code]
-            for day,before,value,state in events:
-                payout = None
-                calc = formula
+            for idx,(day,value,state,receipt,credit,before,after,prior_full,new_full) in enumerate(events):
+                payout=None
+                calc=formula
+                is_credit=state=='Credit'
                 if line.get('review'):
-                    state,calc = 'Review',line['review']
-                    if calc not in row['issues']:
-                        row['issues'].append(calc)
-                elif gp is not None and gp < num(cfg.gp):
-                    state = f'GP below {cfg.gp:g}%'
-                if state == 'Review':
+                    state,calc='Review',line['review']
+                elif gp is not None and gp<num(cfg.gp):
+                    state=f'GP below {cfg.gp:g}%'
+                if state=='Review':
                     pass
                 elif state in ('Late','Expired',f'GP below {cfg.gp:g}%'):
-                    if (code,before) not in excluded:
-                        row['excluded'] += value
-                        excluded.add((code,before))
-                    payout = 0
+                    if (code,idx) not in excluded:
+                        row['excluded']+=value
+                        excluded.add((code,idx))
+                    payout=0
                 elif gp is None or full is None:
-                    state = 'Review'
+                    state='Review'
                     if gp is None:
-                        calc = 'Missing cost'
-                    if calc not in row['issues']:
-                        row['issues'].append(calc)
+                        calc='Missing cost'
                 else:
-                    if fixed:
-                        payout = cash(full) if before+value == net else 0
-                        if before+value < net:
-                            state = 'Part paid'
-                    else:
-                        payout = cash(full*(before+value)/net)-cash(full*before/net)
-                    if state == 'Payable':
-                        row['parts'][part] = row['parts'].get(part,0)+payout
+                    start,finish=(prior_full,new_full) if fixed else (before,after)
+                    payout=cash(full*finish/net)-cash(full*start/net)
+                    if fixed and state=='Payable' and not new_full:
+                        state='Part paid'
+                    if is_credit:
+                        calc+=f' · Commission base RM {start:,.2f} to {finish:,.2f}'
+                    if state in ('Payable','Credit'):
+                        row['parts'][part]=row['parts'].get(part,0)+payout
                         if part in ('Standard','Override'):
-                            row['base'] += value
+                            row['base']+=finish-start
                         if part=='Standard':
-                            standard_collections += value
-                    elif state == 'Pending':
-                        row['pending'] += payout
-                row['details'].append([line['invoice'],d.isoformat(),line['customer'],line['item'],part,
-                                       gp,day,value,calc,state,payout])
+                            standard_collections+=finish-start
+                    elif state=='Pending':
+                        row['pending']+=payout
+                if state=='Review' and calc not in row['issues']:
+                    row['issues'].append(calc)
+                if visible_invoice(line['invoice']):
+                    row['details'].append([line['invoice'],receipt,d.isoformat(),line['customer'],line['item'],part,
+                                           gp,day,value,calc,state,payout,credit])
+                else:
+                    row['hiddenSM']=True
     for adj in adjustments:
         if adj['period']==period:
             row=rows.get(adj['agent'].upper())
@@ -430,7 +518,10 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                 continue
             value=cash(adj['amount'])
             row['adjustment']+=value
-            row['details'].append([adj['invoice'],'','','','Adjustment',None,'',None,adj['reason'],'Payable',value])
+            if not visible_invoice(adj['invoice']):
+                row['hiddenSM']=True
+                continue
+            row['details'].append([adj['invoice'],'','','','','Adjustment',None,'',None,adj['reason'],'Payable',value,''])
     rows[manager]=rows.pop(manager)
     for row in rows.values():
         row['parts']={part:row['parts'].get(part,0) for part in parts}
@@ -457,21 +548,26 @@ def workbook(result):
     rows += [[],['Principal','Annual target','Sales','Full pool','Indicative only'],*map(cells,result['pools'])]
     if 'version' in result:
         rows.append(['Policy',result['period'][:4],('Version '+str(result['version'])) if result['version'] else 'Original rules'])
+    if any(row.get('hiddenSM') for row in result['rows']):
+        rows.append(['SM invoices are included in totals and hidden from the breakdown.'])
     rows.extend([note] for note in result['notes'])
     return stock_xlsx(result['head']+['Review','Month','Source'],rows,'Commission')
 
 
 def live_source(records, policy, period, current):
-    """Group a single read of invoice lines and receipt allocations at month end."""
+    """Keep each OR allocation and each credit line once, regardless of SQL order."""
     lines, allocations, paid = {}, set(), defaultdict(int)
-    months = set()
+    months, notes, credit_ids = set(), set(), set()
+    credits=[]
     until = period or current
     brands = {a[0].casefold():a[0] for a in policy['annual']}
     brands.update({k.casefold():v for k,v in policy.get('brand_map',{}).items()})
     def text(v):
         return str(v or '').strip()
     for (invoice, day, customer, agent, key, item, brand, unit, qty, net, cost,
-         payment, allocation, value, credit, mismatch) in records:
+         payment, allocation, value, credit, mismatch, *extra) in records:
+        ref,kind=extra or ('','IV')
+        ref=text(ref)
         day = day.isoformat()[:10]
         months.add(day[:7])
         if payment:
@@ -479,15 +575,21 @@ def live_source(records, policy, period, current):
             months.add(payment[:7])
         if day[:7] > until:
             continue
-        ident = (invoice,key)
+        ident = (text(invoice),key)
+        principal=brands.get(text(brand).casefold(),text(brand))
+        if kind in ('CN','AR'):
+            if (kind,allocation) in credit_ids:
+                raise ValueError('Duplicate credit allocation')
+            credit_ids.add((kind,allocation))
+            credits.append((ident,day,ref,text(customer),text(agent),text(item),principal,value,allocation))
+            continue
         if ident not in lines:
-            sku = text(item).upper()
             line = dict(invoice=text(invoice),date=day,customer=text(customer),agent=text(agent).upper(),
-                        line=key,item=sku,principal=brands.get(text(brand).casefold(),text(brand)),
-                        net=num(net),cost=cost if cost and cost>0 else None,payments=[])
+                        line=key,item=text(item).upper(),principal=principal,
+                        net=num(net),cost=cost if cost and cost>0 else None,payments=[],credits=[])
             line.update(live=True,uom=text(unit).upper(),qty=qty)
-            if credit and credit.isoformat()[:7]<=until:
-                line['review']='Credit applied to invoice'
+            if not extra and credit and credit.isoformat()[:7]<=until:
+                line['review']='Credit amount unavailable. Review invoice'
             lines[ident]=line
         line=lines[ident]
         if allocation is None or (payment and payment[:7]>until):
@@ -497,10 +599,27 @@ def live_source(records, policy, period, current):
         allocations.add(allocation)
         if not payment or mismatch or not value or value<=0 or paid[ident]+value>line['net']:
             line['review']='Check receipt allocation'
+            line.setdefault('unverified',[]).append((payment or '',value,ref))
         elif payment<day:
             line['review']='Payment before invoice'
-            line['prepayment']=payment
+            line.setdefault('unverified',[]).append((payment,value,ref))
         else:
             paid[ident]+=value
-            line['payments'].append((payment,value))
-    return dict(months=sorted(months),lines=list(lines.values()))
+            line['payments'].append((payment,value,ref))
+    standalone=[]
+    for ident,day,ref,customer,agent,item,principal,value,allocation in credits:
+        line=lines.get(ident)
+        if (line and line['customer'].casefold()==customer.casefold()
+                and day>=line['date'] and value and value>0):
+            line['credits'].append((day,value,ref))
+        elif agent and value and value>0:
+            # A known sale return with no reliable original line affects net
+            # sales on its own date. A chargeback needs a verifiable receipt.
+            standalone.append(dict(invoice='',line=allocation,creditOnly=ref,date=day,
+                                   customer=customer,agent=agent,item=item,principal=principal,
+                                   net=num(value),payments=[],credits=[],cost=None,live=True))
+            if day[:7]==until:
+                notes.add(f'{ref} · No linked invoice. Check commission reversal and agent assignment.')
+        else:
+            notes.add(f'{ref} · Cannot match credit to an invoice or sales agent. Review before payout.')
+    return dict(months=sorted(months),lines=[*lines.values(),*standalone],notes=sorted(notes))
