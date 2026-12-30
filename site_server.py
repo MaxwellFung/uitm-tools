@@ -43,6 +43,7 @@ def login(request: Request):
         for token in list(sessions):
             if sessions[token]<=now:
                 sessions.pop(token,None)
+                commission_sessions.pop(token,None)
         token=secrets.token_urlsafe(32)
         sessions[token]=now+8*3600
         return {'token':token}
@@ -56,6 +57,7 @@ def authorize(request:Request):
 @app.post('/api/logout')
 def logout(token=Depends(authorize)):
     sessions.pop(token,None)
+    commission_sessions.pop(token,None)
     return Response(status_code=204)
 
 @app.middleware('http')
@@ -184,7 +186,62 @@ def commission_month():
     return datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m')  # Malaysia
 
 
-@app.post('/api/commission',dependencies=[Depends(authorize)])
+commission_sessions = {}
+commission_attempts = deque()
+commission_lock = Lock()
+COMMISSION_TTL = 1800
+
+
+def commission_record():
+    try:
+        if is_demo():
+            return demo_commission_record
+        return (commission_dir/'commission-access.auth').read_text('ascii').strip()
+    except (OSError, UnicodeError):
+        raise HTTPException(503,'Commission is locked. Ask the administrator to install the access file.')
+
+
+@app.post('/api/commission/unlock')
+def unlock_commission(request:Request,token=Depends(authorize)):
+    supplied=request.headers.get('x-commission-password','')
+    with commission_lock:
+        now=monotonic()
+        while commission_attempts and commission_attempts[0]<=now-60:
+            commission_attempts.popleft()
+        if len(commission_attempts)>=8:
+            raise HTTPException(429,'Wait one minute before trying again.')
+        record=commission_record()
+        try:
+            valid=1<=len(supplied)<=256 and matches(supplied,record)
+        except ValueError:
+            raise HTTPException(503,'Commission access file is invalid.')
+        if not valid:
+            commission_attempts.append(now)
+            raise HTTPException(403,'Check the Commission password.')
+        ticket=secrets.token_urlsafe(32)
+        commission_sessions[token]=(ticket,now+COMMISSION_TTL,record)
+        return {'ticket':ticket,'seconds':COMMISSION_TTL}
+
+
+def authorize_commission(request:Request,token=Depends(authorize)):
+    grant=commission_sessions.get(token)
+    supplied=request.headers.get('x-commission-ticket','')
+    if (not grant or grant[1]<=monotonic() or not supplied.isascii()
+            or not secrets.compare_digest(grant[0],supplied) or grant[2]!=commission_record()):
+        raise HTTPException(403,'Unlock Commission to continue.')
+    return token
+
+
+@app.post('/api/commission/lock')
+def lock_commission(request:Request,token=Depends(authorize)):
+    with commission_lock:
+        grant=commission_sessions.get(token)
+        if grant and grant[0]==request.headers.get('x-commission-ticket'):
+            commission_sessions.pop(token,None)
+    return Response(status_code=204)
+
+
+@app.post('/api/commission',dependencies=[Depends(authorize_commission)])
 def commission_report(period:str='', export:bool=False):
     stage=['initialization']
     try:
@@ -370,7 +427,7 @@ def build_commission(period,export,stage):
     return json_result(result)
 
 
-@app.get('/api/commission/rules',dependencies=[Depends(authorize)])
+@app.get('/api/commission/rules',dependencies=[Depends(authorize_commission)])
 def rule_catalog(year:int|None=None,version:int|None=None):
     from commission import initial_rules
     with rules_lock:
@@ -417,7 +474,7 @@ def preview_rules(policy,plans,candidate,period):
 
 
 @app.post('/api/commission/rules')
-def edit_rules(change:RulesAction,token=Depends(authorize)):
+def edit_rules(change:RulesAction,token=Depends(authorize_commission)):
     from commission import AnnualRules
     from pydantic import ValidationError
     year=change.year

@@ -150,7 +150,7 @@ function selectTab(tab){
  $('stamp').hidden=$('forecast').hidden;
  $('refresh').hidden=!$('commission').hidden;
  document.querySelector('.source-section').hidden=!$('commission').hidden;
- if(!$('commission').hidden){loadCommission();return}
+ if(!$('commission').hidden)return;
  clearCommission();
  if(planning){
   loadPlan();
@@ -288,11 +288,44 @@ $('plan-search').oninput=()=>loadPlan();
 // Commission data lives only while the tab is active.
 let paySeq=0, payPeriod='';
 const payMonth=$('pay-month'), payContent=$('pay-content'), payExport=$('pay-export');
+let payTicket='',payTimer;
+function payHeaders(){
+ return {Authorization:'Bearer '+key,'X-Commission-Ticket':payTicket};
+}
 function clearCommission(){
- paySeq++;
+ paySeq++;clearTimeout(payTimer);
+ if(payTicket&&key)fetch('/api/commission/lock',{method:'POST',headers:payHeaders(),keepalive:true,redirect:'error'}).catch(()=>{});
+ payTicket='';
+ if($('rules-editor').open)$('rules-editor').close();
+ $('pay-panel').hidden=true;$('pay-lock').hidden=false;
+ $('pay-secret').value='';$('pay-lock-message').textContent='';
+ $('pay-lock').querySelector('button').disabled=false;
  payMonth.replaceChildren();payContent.replaceChildren();$('pay-status').textContent='';
  payMonth.disabled=payExport.disabled=true;
 }
+$('pay-relock').onclick=()=>{clearCommission();$('pay-secret').focus()};
+$('pay-lock').onsubmit=async e=>{
+ e.preventDefault();
+ const button=e.target.querySelector('button'), input=$('pay-secret'), message=$('pay-lock-message');
+ if(button.disabled)return;
+ const id=++paySeq;
+ button.disabled=true;message.textContent='Unlocking…';
+ try{
+  const pending=fetch('/api/commission/unlock',{method:'POST',redirect:'error',cache:'no-store',
+   headers:{Authorization:'Bearer '+key,'X-Commission-Password':input.value}});
+  input.value='';
+  const response=await pending;
+  const result=await response.json();
+  if(id!==paySeq)return;
+  if(response.status===401){signout();return}
+  if(!response.ok){message.textContent=result.detail||'Unable to unlock Commission.';input.focus();return}
+  payTicket=result.ticket;
+  payTimer=setTimeout(clearCommission,result.seconds*1000);
+  $('pay-lock').hidden=true;$('pay-panel').hidden=false;
+  loadCommission();
+ }catch{if(id===paySeq)message.textContent='Unable to unlock Commission. Try again.'}
+ finally{input.value='';if(id===paySeq||payTicket)button.disabled=false}
+};
 payMonth.onchange=()=>{payPeriod=payMonth.value;loadCommission()};
 payExport.onclick=()=>loadCommission(true);
 async function loadCommission(exporting=false){
@@ -304,9 +337,10 @@ async function loadCommission(exporting=false){
  status.textContent=exporting?'Preparing workbook…':'Loading commissions…';
  try{
   const response=await fetch('/api/commission?'+new URLSearchParams({period:payPeriod,export:exporting}),
-   {method:'POST',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+key}});
+   {method:'POST',cache:'no-store',redirect:'error',headers:payHeaders()});
   if(id!==paySeq)return;
   if(response.status===401){signout();$('error').textContent='Session expired. Sign in again.';return}
+  if(response.status===403){clearCommission();return}
   if(!response.ok){
    const err=await response.json().catch(()=>({detail:'Commission request failed (HTTP '+response.status+').'}));
    if(id!==paySeq)return;
@@ -524,8 +558,9 @@ function scopeSummary(r){
  }
  async function requestRules(query='',body){
   const response=await fetch('/api/commission/rules'+query,{method:body?'POST':'GET',redirect:'error',cache:'no-store',
-   headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+   headers:{...payHeaders(),'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   if(response.status===401){signout();throw Error('Session expired.')}
+  if(response.status===403){clearCommission();throw Error('Unlock Commission again.')}
   const data=await response.json();
   if(!response.ok)throw Error(typeof data.detail==='string'?data.detail:'Check the policy fields and try again.');
   return data;

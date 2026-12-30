@@ -4,6 +4,7 @@ from playwright.sync_api import sync_playwright, expect
 from preview import build_preview
 
 s = build_preview('fake')
+s.demo_commission_record=s.verifier('test-commission')
 s.commission_month=lambda: '2026-12'
 server=s.api.uvicorn.Server(s.api.uvicorn.Config(s.app,host='127.0.0.1',port=18769,log_level='error'))
 threading.Thread(target=server.run,daemon=True).start()
@@ -27,6 +28,23 @@ with sync_playwright() as p:
  from unittest.mock import patch
  import json
  with TemporaryDirectory() as tmp, patch.object(s.api,'preview',False), patch.object(s,'commission_dir',Path(tmp)):
+  assert page.request.post(commission_url,headers=headers).status==403
+  assert page.request.post(commission_url+'?export=true',headers=headers).status==403
+  assert page.request.get(commission_url+'/rules',headers=headers).status==403
+  assert page.request.post(commission_url+'/rules',headers=headers,data={'action':'publish','year':2028,'revision':'x'}).status==403
+  unlock=commission_url+'/unlock'
+  authfile=Path(tmp)/'commission-access.auth'
+  assert page.request.post(unlock,headers=headers).status==503
+  authfile.write_text(s.demo_commission_record)
+  assert page.request.post(unlock,headers={**headers,'X-Commission-Password':'fake'}).status==403
+  def unlock_headers():
+   response=page.request.post(unlock,headers={**headers,'X-Commission-Password':'test-commission'})
+   assert response.status==200
+   return {**headers,'X-Commission-Ticket':response.json()['ticket']}
+  first=unlock_headers()
+  assert page.request.post(commission_url+'/lock',headers=first).status==204
+  assert page.request.post(commission_url,headers=first).status==403
+  headers=unlock_headers()
   assert page.request.post(commission_url,headers=headers).status==503
   policy,ledger=s.commission_preview()
   for name,payload in [('policy',policy),('ledger',ledger)]:
@@ -161,6 +179,10 @@ with sync_playwright() as p:
  page.click('[href="#commission"]')
  expect(page.locator('#title')).to_have_text('Commission')
  expect(page.locator('#commission')).to_be_visible()
+ expect(page.locator('#pay-lock')).to_be_visible()
+ expect(page.locator('#manage-rules')).to_be_hidden()
+ page.fill('#pay-secret','test-commission')
+ page.press('#pay-secret','Enter')
  expect(page.locator('.pay-main tbody tr')).to_have_count(9)
  expect(page.locator('.pay-banner')).to_contain_text('Sample transactions')
  assert page.locator('.pay-main th').all_text_contents()[:5]==['Sales rep','Sales / target (RM)','Achieved','Commission rate','Total RM']
@@ -331,6 +353,10 @@ with sync_playwright() as p:
  assert page.evaluate('document.body.scrollWidth<=innerWidth')
  page.click('[href="#commission"]')
  expect(page.locator('#commission')).to_be_visible()
+ expect(page.locator('#pay-lock')).to_be_visible()
+ expect(page.locator('#manage-rules')).to_be_hidden()
+ page.fill('#pay-secret','test-commission')
+ page.press('#pay-secret','Enter')
  page.click('#manage-rules')
  expect(page.locator('#rules-nav button')).to_have_count(2)
  assert page.locator('#rules-pane').evaluate('e=>e.scrollWidth<=e.clientWidth')

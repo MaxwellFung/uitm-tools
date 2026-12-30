@@ -77,6 +77,9 @@ def build_preview(password, delay=0):
     sys.modules['api'] = types.SimpleNamespace(app=app, uvicorn=uvicorn, preview=True)
     import site_server as s
     s.password_record = s.verifier(password)
+    from pathlib import Path
+    access = Path.home()/'uitm-tools-local'/'commission-access.auth'
+    s.demo_commission_record = access.read_text('ascii').strip() if access.exists() else s.verifier('demo-commission')
     now=datetime(2026,12,29)
     stock=[('P'+str(i),'Example product '+str(i),'VIAL','WH11','PACK',2,rate,1) for i,rate in enumerate([1,4,5,None]) if i != 2]
     sales=[('P'+str(i),'Example product '+str(i),'VIAL',datetime(2026,m,1),'VIAL',10,1,1,0,0) for i in range(4) for m in [9,10,11]]

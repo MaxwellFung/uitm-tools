@@ -68,13 +68,23 @@
   </footer>
 </section>
 <section id="commission" aria-labelledby="title" tabindex="-1" hidden>
+  <form id="pay-lock" autocomplete="off">
+    <h2>Unlock Commission</h2>
+    <label for="pay-secret">Commission password</label>
+    <input type="password" id="pay-secret" maxlength="256" required autocomplete="off">
+    <button class="primary">Unlock</button>
+    <div id="pay-lock-message" role="alert"></div>
+  </form>
+  <div id="pay-panel" hidden>
   <div class="pay-bar"><h2>Monthly commissions</h2>
     <label>Collection month <select id="pay-month" disabled></select></label>
     <button id="manage-rules">Manage rules</button>
     <button id="pay-export" disabled>Export Excel</button>
+    <button id="pay-relock">Lock</button>
   </div>
   <div role="status" id="pay-status"></div>
   <div id="pay-content"></div>
+  </div>
 </section>
 </section></main>
 <dialog id="rules-editor" aria-labelledby="rules-title">

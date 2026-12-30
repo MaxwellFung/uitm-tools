@@ -1,12 +1,20 @@
 # Commission
 
 Run `./preview.command`, sign in with `demo` on loopback and choose Commission.
+The local preview uses the verifier in `~/uitm-tools-local/commission-access.auth`
+when present and otherwise uses `demo-commission` for synthetic reports.
 The preview reads an optional private policy from
 `~/uitm-tools-local/commission-policy.json` and generates synthetic payments.
 Without that file it uses generic agents and targets. Keep company rates, ledgers
 and credentials outside the checkout.
 
 ## Production prerequisites
+
+Commission requires both a signed-in website session and a separate password.
+Install a passwords.verifier record as `commission-access.auth` in the private
+directory. Without that file all Commission data stays locked. Replacing
+the verifier invalidates existing Commission tickets. Access expires after
+30 minutes or when leaving the tab. Stock planning remains independent.
 
 The live report reads dbo.UITMCommission1 using the stock reader. Run the one-time
 server setup to install commission-view.sql and update legacy supervisors.
@@ -106,7 +114,7 @@ and export again to recalculate individual transactions.
 
 ## Manage rules
 
-Open Commission → Manage rules. All signed-in users can edit one shared draft per year.
+Open Commission → Manage rules. Users who unlock Commission can edit one shared draft per year.
 Choose **+ New year** to copy people, targets, exceptions and other rules from the
 selected year. Save the draft to keep it. A new year becomes available in reports
 and Excel after preview and publication. Drafts leave the published report unchanged.
