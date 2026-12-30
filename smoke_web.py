@@ -28,12 +28,13 @@ with sync_playwright() as p:
  import json
  with TemporaryDirectory() as tmp, patch.object(s.api,'preview',False), patch.object(s,'commission_dir',Path(tmp)):
   assert page.request.post(commission_url,headers=headers).status==503
-  (Path(tmp)/'commission.auth').write_text(s.verifier('test-secret'))
-  assert page.request.post(commission_url,headers=headers).status==403
   policy,ledger=s.commission_preview()
   for name,payload in [('policy',policy),('ledger',ledger)]:
    (Path(tmp)/('commission-'+name+'.json')).write_text(json.dumps(payload))
-  loaded=page.request.post(commission_url,headers={**headers,'X-Commission-Password':'test-secret'})
+  loaded=page.request.post(commission_url,headers=headers)
+  assert page.request.post(commission_url+'?export=true').status==401
+  exported=page.request.post(commission_url+'?export=true',headers=headers)
+  assert exported.status==200 and exported.body().startswith(b'PK')
   assert loaded.status==200 and loaded.json()['demo'] is False
   assert loaded.json()['period']=='2026-12'
   assert loaded.json()['months'][-1]=='2026-12'
@@ -43,6 +44,7 @@ with sync_playwright() as p:
   assert page.request.post(commission_url,headers=headers).json()['period']=='2027-01'
  assert page.request.post('http://127.0.0.1:18769/api/logout',headers=headers).status==204
  assert page.request.get('http://127.0.0.1:18769/api/forecast',headers=headers).status==401
+ assert page.request.post(commission_url,headers=headers).status==401
  page.fill('#key','bad');page.click('#login .primary');page.wait_for_selector('#error:not(:empty)')
  expect(page.locator('#login .primary')).to_have_text('Sign in')
  assert page.locator('#key').is_enabled()

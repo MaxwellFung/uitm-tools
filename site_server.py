@@ -165,7 +165,6 @@ def planning(options: PlanRequest, export: bool=False):
 # Older supervisors omit commission.py. Keep stock planning available in that case.
 commission_preview = None
 commission_dir = Path(r'C:\Program Files\UITM Uptime\private')
-commission_attempts = deque()
 
 
 def commission_month():
@@ -173,27 +172,12 @@ def commission_month():
 
 
 @app.post('/api/commission',dependencies=[Depends(authorize)])
-def commission_report(request:Request, period:str='', export:bool=False):
+def commission_report(period:str='', export:bool=False):
     import json
     demo = getattr(api,'preview',False) and commission_preview is not None
     if demo:
         policy, source = commission_preview()
     else:
-        auth = commission_dir/'commission.auth'
-        if not auth.is_file():
-            raise HTTPException(503,'Commission access is not configured on this server.')
-        supplied=request.headers.get('x-commission-password','')
-        if not supplied:
-            raise HTTPException(403,'Enter the commission password.')
-        with login_lock:
-            now=monotonic()
-            while commission_attempts and commission_attempts[0]<=now-60:
-                commission_attempts.popleft()
-            if len(commission_attempts)>=8:
-                raise HTTPException(429,'Wait a minute before retrying.')
-            if len(supplied)>256 or not matches(supplied,auth.read_text('ascii')):
-                commission_attempts.append(now)
-                raise HTTPException(403,'Check the commission password.')
         try:
             policy,source=[json.loads((commission_dir/f'commission-{k}.json').read_text('utf8'))
                            for k in ('policy','ledger')]

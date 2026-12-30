@@ -283,36 +283,29 @@ for(const id of ['history','buffer'])$(id).onchange=()=>loadPlan();
 $('plan-search').oninput=()=>loadPlan();
 
 // Commission data lives only while the tab is active.
-let paySeq=0, payPassword='', payPeriod='';
+let paySeq=0, payPeriod='';
 const payMonth=$('pay-month'), payContent=$('pay-content'), payExport=$('pay-export');
 function clearCommission(){
- paySeq++;payPassword='';$('pay-password').value='';$('pay-unlock').hidden=true;
+ paySeq++;
  payMonth.replaceChildren();payContent.replaceChildren();$('pay-status').textContent='';
  payMonth.disabled=payExport.disabled=true;
 }
 payMonth.onchange=()=>{payPeriod=payMonth.value;loadCommission()};
 payExport.onclick=()=>loadCommission(true);
-$('pay-unlock').onsubmit=e=>{
- e.preventDefault();payPassword=$('pay-password').value;$('pay-password').value='';loadCommission();
-};
 async function loadCommission(exporting=false){
  const id=++paySeq;
  const status=$('pay-status');
  payExport.disabled=payMonth.disabled=true;
- $('pay-unlock').hidden=true;
  if(!exporting)payContent.replaceChildren();
  status.textContent=exporting?'Preparing workbook…':'Loading commissions…';
  try{
   const response=await fetch('/api/commission?'+new URLSearchParams({period:payPeriod,export:exporting}),
-   {method:'POST',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+key,'X-Commission-Password':payPassword}});
+   {method:'POST',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+key}});
   if(id!==paySeq)return;
   if(response.status===401){signout();$('error').textContent='Session expired. Sign in again.';return}
   if(!response.ok){
    const err=await response.json();
    if(id!==paySeq)return;
-   if([403,429].includes(response.status)){
-    payPassword='';payContent.replaceChildren();$('pay-unlock').hidden=false;$('pay-password').focus();
-   }
    status.textContent=typeof err.detail==='string'?err.detail:'Check commission settings.';
    return;
   }
