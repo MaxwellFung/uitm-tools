@@ -8,11 +8,14 @@ and credentials outside the checkout.
 
 ## Production prerequisites
 
-The stock views cannot establish payment dates, cost or allocations. Run
-`Check-Commission.ps1` on the database machine to identify available columns.
-It reads metadata only. Validate payment links, credit reversals, product
-classifications, test conversion, margin and historical statements with finance
-before generating a ledger. No automatic SQL import is enabled.
+The live report reads dbo.UITMCommission1 using the stock reader. Run the one-time
+server setup to install commission-view.sql and update legacy supervisors.
+Rows use positive pretax invoice amounts from January 2026 and allocations linked
+through ARInvoiceDTL. Missing costs, mismatched allocations, early payments and
+invoices with applied credits require review. These are provisional estimates.
+Reconcile prior balances, unlinked receipts, tax, group targets and brand mappings
+before payment. Optional policy keys brand_map and rental_items identify known
+brand aliases and rental codes.
 
 The installation and deployment file lists include commission.py. Existing
 supervisors using the older file list need an update before deploying this
@@ -26,7 +29,7 @@ All signed-in website users can view the commission report and download the Exce
   manager is last. Monthly principal targets, proposed rate pairs and LiverScan
   unit targets share the roster order. Set group_target explicitly. Annual entries
   contain principal, 2026 target, 80% pool, full pool, 2027 target and proposed pool.
-- `commission-ledger.json` contains months, lines and optional adjustments as below.
+- Optional `commission-ledger.json` overrides live reads and contains months, lines and optional adjustments as below.
 
 ```json
 {

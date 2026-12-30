@@ -175,17 +175,41 @@ def commission_month():
 def commission_report(period:str='', export:bool=False):
     import json
     demo = getattr(api,'preview',False) and commission_preview is not None
+    current=commission_month()
+    live=False
     if demo:
         policy, source = commission_preview()
     else:
         try:
-            policy,source=[json.loads((commission_dir/f'commission-{k}.json').read_text('utf8'))
-                           for k in ('policy','ledger')]
+            policy=json.loads((commission_dir/'commission-policy.json').read_text('utf-8-sig'))
         except (OSError,ValueError):
-            raise HTTPException(503,'The private policy or receipt ledger is unavailable.')
+            raise HTTPException(503,'Commission policy unavailable.')
     try:
-        from commission import report,workbook
-        current=commission_month()
+        from commission import report,workbook,live_source
+    except ImportError:
+        raise HTTPException(503,'Commission module missing. Run the server update.')
+    if not demo:
+        ledger=commission_dir/'commission-ledger.json'
+        if ledger.is_file():
+            try:
+                source=json.loads(ledger.read_text('utf-8-sig'))
+            except (OSError,ValueError):
+                raise HTTPException(503,'Cannot read the imported commission ledger.')
+        else:
+            live=True
+            try:
+                with closing(api.connect()) as db:
+                    db.timeout=40
+                    cur=db.cursor()
+                    api.verify(cur)
+                    cur.execute("""SELECT DocNo,DocDate,DebtorCode,SalesAgent,DtlKey,ItemCode,ItemBrand,
+                        UOM,Qty,LocalSubTotalExTax,LocalTotalCost,PaidOn,Allocation,Applied,CreditDate,CheckLink
+                        FROM dbo.UITMCommission1""")
+                    source=live_source(cur,policy,period,current)
+            except Exception as exc:
+                print('Commission read failed:',type(exc).__name__,flush=True)
+                raise HTTPException(503,'Check the AutoCount commission view and receipt allocations.')
+    try:
         months=sorted({m for m in source['months'] if m <= current and m[:4] in ('2026','2027')
                        and len(m)==7 and m[4]=='-' and '01'<=m[5:]<='12' and m[5:].isdigit()})
         if not months:
@@ -194,7 +218,14 @@ def commission_report(period:str='', export:bool=False):
         if period not in months:
             raise HTTPException(422,'Select an available commission month.')
         result=report(policy,source['lines'],period,source.get('adjustments',[]))
-        result.update(months=months,demo=demo,source='Sample transactions' if demo else 'Imported ledger')
+        label='Sample transactions' if demo else 'Imported ledger'
+        if live:
+            label='AutoCount (provisional)'
+            result['notes'].append('From January 2026. Only receipts linked to sales invoice lines are included. Check older balances, credits, missing costs and prepayments before payout.')
+            if not policy.get('group_target'):
+                result['notes'].append('Manager override requires a confirmed group target.')
+            result['notes'].append('Annual pools use matching item brands only. Sales targets include invoiced amounts before credit adjustments.')
+        result.update(months=months,demo=demo,source=label)
         if export:
             return Response(workbook(result),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         return result

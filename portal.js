@@ -349,7 +349,7 @@ function drawCommission(result){
  const sum=k=>rows.reduce((s,r)=>s+r[k],0);
  const review=rows.filter(r=>r.issues.length).length;
  const banner=node('p',result.demo?'Sample transactions · For testing only. No live receipts or payroll data.':
-  'Imported ledger · Provisional calculations. Verify review items before payment.');
+  result.source+' · Verify review items before payment.');
  banner.className='pay-banner';
  const metrics=node('div');metrics.className='pay-metrics';
  for(const [label,value] of [['Calculated commission','RM '+amount(sum('total'))],

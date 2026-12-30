@@ -130,6 +130,8 @@ def report(policy, lines, period, adjustments=()):
             paid += value
         if paid < net and (due >= first or d>=first):
             events.append(('',paid,net-paid,'Pending' if end<=due else 'Expired'))
+        if line.get('review'):
+            events = [(line.get('prepayment',''),0,net,'Review')]
         recipients = [] if rep is None else [(rep,kind)]
         if override or kind in ('Tender','Reagent','LiverScan'):
             recipients.append((manager,'Override' if override else kind))
@@ -163,9 +165,15 @@ def report(policy, lines, period, adjustments=()):
             for day,before,value,state in events:
                 payout = None
                 calc = formula
-                if gp is not None and gp < 15:
+                if line.get('review'):
+                    state,calc = 'Review',line['review']
+                    if calc not in row['issues']:
+                        row['issues'].append(calc)
+                elif gp is not None and gp < 15:
                     state = 'GP below 15%'
-                if state in ('Late','Expired','GP below 15%'):
+                if state == 'Review':
+                    pass
+                elif state in ('Late','Expired','GP below 15%'):
                     row['excluded'] += value
                     payout = 0
                 elif gp is None or full is None:
@@ -223,3 +231,56 @@ def workbook(result):
     rows += [[],['Principal','Annual target','Sales','Full pool','Indicative only'],*map(cells,result['pools'])]
     rows.extend([note] for note in result['notes'])
     return stock_xlsx(HEAD+['Review','Month','Source'],rows,'Commission')
+
+
+def live_source(records, policy, period, current):
+    """Group a single read of invoice lines and receipt allocations at month end."""
+    lines, allocations, paid = {}, set(), defaultdict(int)
+    months = set()
+    until = period or current
+    brands = {a[0].casefold():a[0] for a in policy['annual']}
+    brands.update({k.casefold():v for k,v in policy.get('brand_map',{}).items()})
+    def text(v):
+        return str(v or '').strip()
+    for (invoice, day, customer, agent, key, item, brand, unit, qty, net, cost,
+         payment, allocation, value, credit, mismatch) in records:
+        day = day.isoformat()[:10]
+        months.add(day[:7])
+        if payment:
+            payment = payment.isoformat()[:10]
+            months.add(payment[:7])
+        if day[:7] > until:
+            continue
+        ident = (invoice,key)
+        if ident not in lines:
+            sku = text(item).upper()
+            line = dict(invoice=text(invoice),date=day,customer=text(customer),agent=text(agent).upper(),
+                        line=key,item=sku,principal=brands.get(text(brand).casefold(),text(brand)),
+                        net=num(net),cost=cost if cost and cost>0 else None,payments=[])
+            if sku=='REAGENT-T' and text(unit).upper()=='TEST':
+                line['tests']=qty
+            if sku in ('LS 001','LS 002','LS 002-L'):
+                if sku in policy.get('rental_items',[]):
+                    line['rental']=True
+                elif sku=='LS 002-L':
+                    line['review']='Verify rental classification'
+                elif text(unit).upper()=='UNIT' and qty and int(qty)==qty:
+                    line['units']=int(qty)
+            if credit and credit.isoformat()[:7]<=until:
+                line['review']='Credit applied to invoice'
+            lines[ident]=line
+        line=lines[ident]
+        if allocation is None or (payment and payment[:7]>until):
+            continue
+        if allocation in allocations:
+            raise ValueError('Duplicate allocation')
+        allocations.add(allocation)
+        if not payment or mismatch or not value or value<=0 or paid[ident]+value>line['net']:
+            line['review']='Check receipt allocation'
+        elif payment<day:
+            line['review']='Payment before invoice'
+            line['prepayment']=payment
+        else:
+            paid[ident]+=value
+            line['payments'].append((payment,value))
+    return dict(months=sorted(months),lines=list(lines.values()))

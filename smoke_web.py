@@ -38,6 +38,16 @@ with sync_playwright() as p:
   assert loaded.status==200 and loaded.json()['demo'] is False
   assert loaded.json()['period']=='2026-12'
   assert loaded.json()['months'][-1]=='2026-12'
+  (Path(tmp)/'commission-ledger.json').unlink()
+  from datetime import date
+  with patch.object(s.api,'connect',create=True) as connect,patch.object(s.api,'verify',create=True):
+   cur=connect.return_value.cursor.return_value
+   cur.__iter__.return_value=[('INV',date(2026,12,1),'C',policy['agents'][0],1,'Demo','Demo',
+                              'UNIT',1,100,50,date(2026,12,2),2,100,None,0)]
+   live=page.request.post(commission_url,headers=headers)
+   assert live.status==200 and live.json()['source']=='AutoCount (provisional)'
+   assert live.json()['rows'][0]['sales']==100
+   assert page.request.post(commission_url+'?export=true',headers=headers).body().startswith(b'PK')
  for export in ('true','false'):
   assert page.request.post(commission_url+'?period=2027-01&export='+export,headers=headers).status==422
  with patch.object(s,'commission_month',return_value='2027-01'):

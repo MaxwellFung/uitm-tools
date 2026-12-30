@@ -65,3 +65,58 @@ class CommissionTests(TestCase):
         self.assertEqual(result['notes'],[])
         self.assertEqual([r['agent'] for r in result['rows']],['A','M'])
         self.assertEqual([r['total'] for r in result['rows']],[0,num('8.50')])
+
+class LiveCommissionTests(TestCase):
+    def test_live_receipts(self):
+        from commission import live_source
+        policy=CommissionTests()
+        policy.setUp()
+        p=policy.p
+        def tx(key,allocation,day,value,credit=None,cost=70,flag=0):
+            return ('INV',date(2026,11,5),'B','A',key,'item','DEMO','UNIT',1,100,cost,
+                    day,allocation,value,credit,flag)
+        dec=date(2026,12,1)
+        records=[tx(1,1,date(2026,11,6),40),tx(1,2,dec,60),
+                 tx(2,3,date(2026,10,1),100),tx(3,4,dec,100,credit=dec),
+                 tx(4,5,dec,100,cost=0),tx(5,6,dec,100,flag=1)]
+        data=live_source(records,p,'','2026-12')
+        self.assertEqual(len(data['lines']),5)
+        row=report(p,data['lines'],'2026-12')['rows'][0]
+        self.assertEqual(row['total'],num('1.8'))
+        self.assertEqual(len(row['issues']),4)
+        self.assertEqual(data['lines'][0]['principal'],'Demo')
+        prior=live_source(records,p,'2026-11','2026-12')
+        self.assertNotIn('review',prior['lines'][2])
+        with self.assertRaises(ValueError):
+            live_source(records+records,p,'','2026-12')
+
+    def test_view(self):
+        import sqlite3
+        from pathlib import Path
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.create_function('GETDATE',0,lambda:'20261230')
+        db.executescript("""
+        CREATE TABLE IV(DocKey,DocNo,DocDate,DebtorCode,SalesAgent,Cancelled,DocStatus);
+        CREATE TABLE IVDTL(DocKey,DtlKey,ItemCode,UOM,Qty,LocalSubTotalExTax,LocalTotalCost);
+        CREATE TABLE Item(ItemCode,ItemBrand);
+        CREATE TABLE ARInvoice(DocKey,SourceKey,SourceType,DocNo,Cancelled);
+        CREATE TABLE ARInvoiceDTL(DocKey,DtlKey,SourceDtlKey,LocalNetAmount);
+        CREATE TABLE ARPayment(DocKey,DocDate,DebtorCode,Cancelled,DocStatus);
+        CREATE TABLE ARPaymentKnockOff(DocKey,KnockOffDocType,KnockOffDocKey,KnockOffKey,DiscountAmt);
+        CREATE TABLE ARPaymentKnockOffDetail(KnockOffKey,KnockOffDtlKey,AutoKey,LocalInvoiceAmt);
+        CREATE TABLE ARCN(DocKey,DocDate,Cancelled);
+        CREATE TABLE ARCNKnockOff(DocKey,KnockOffDocType,KnockOffDocKey);
+        INSERT INTO IV VALUES(1,'I','20260102','A','B','F','A');
+        INSERT INTO IVDTL VALUES(1,2,'S','UNIT',1,120,40),(1,3,'T','UNIT',1,100,50);
+        INSERT INTO ARInvoice VALUES(8,1,'IV','I','F');
+        INSERT INTO ARInvoiceDTL VALUES(8,9,2,120);
+        INSERT INTO ARPayment VALUES(11,'20260202','A','F','A'),(12,'20260302','A','T','A');
+        INSERT INTO ARPaymentKnockOff VALUES(11,'RI',8,13,0),(12,'RI',8,14,0);
+        INSERT INTO ARPaymentKnockOffDetail VALUES(13,9,15,80),(14,9,16,40);
+        INSERT INTO ARCN VALUES(16,'20260402','F'),(17,'20260502','F');
+        INSERT INTO ARCNKnockOff VALUES(16,'RI',8),(17,'RI',8);
+        """)
+        db.execute(Path(__file__).with_name('commission-view.sql').read_text().replace('dbo.',''))
+        self.assertEqual(db.execute('SELECT DtlKey,Applied,CreditDate,CheckLink FROM UITMCommission1 ORDER BY DtlKey').fetchall(),
+                         [(2,80,'20260402',0),(3,None,'20260402',0)])
