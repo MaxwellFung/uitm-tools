@@ -424,7 +424,6 @@ function drawCommission(result){
   node('p','Documented · Customer payment within six calendar months, including the last day. Gross profit must be at least 15% per product.'),
   node('p','Assumed · Invoice-month sales set the rate, even for later collections. Unpaid and low-margin ordinary sales count toward target. Sales are net of discounts and tax in RM. GP uses historical line cost.'),
   node('p','Partial collections earn a proportional share, rounded cumulatively to sen. Pending is the unpaid potential at month end. Excluded base shows late, expired or low-margin amounts considered this month. Credits require a signed adjustment.'));
- eligibility.open=true;
  rules.append(eligibility,
   paySection('Monthly targets by principal',node('p','Assumed · Targets are combined per person across principals. Both portfolios count together for the representative with two targets. The preview uses their combined team total as the group target.'),
    payTable(['Principal',...p.names.slice(0,p.rates.length)],Object.entries(p.targets).map(([k,v])=>[k,...v]))),
