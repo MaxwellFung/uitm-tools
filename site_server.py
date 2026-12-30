@@ -376,7 +376,7 @@ def rule_catalog(year:int|None=None,version:int|None=None):
 
 class RulesAction(BaseModel):
     model_config=ConfigDict(extra='forbid')
-    action:Literal['draft','preview','publish','discard']
+    action:Literal['draft','preview','publish','discard','delete']
     year:int=Field(ge=2026,le=2199)
     revision:str=Field(max_length=64)
     rules:dict|None=None
@@ -406,7 +406,7 @@ def edit_rules(change:RulesAction,token=Depends(authorize)):
     from commission import AnnualRules
     from pydantic import ValidationError
     year=change.year
-    if change.action!='discard':
+    if change.action not in ('discard','delete'):
         try:
             candidate=AnnualRules.model_validate(change.rules)
         except ValidationError as ex:
@@ -424,6 +424,27 @@ def edit_rules(change:RulesAction,token=Depends(authorize)):
         if revision!=change.revision:
             raise HTTPException(409,'Rules changed since you opened the editor. Reopen it to load the latest version.')
         versions=history.get(year,[])
+        if change.action=='delete':
+            if change.confirmation!=f'delete {year}':
+                raise HTTPException(409,'Confirm the year to delete.')
+            if year not in drafts and not versions:
+                raise HTTPException(409,'Only added years can be deleted.')
+            from commission import initial_rules
+            if year in initial_rules(policy):
+                raise HTTPException(409,'Original years cannot be deleted.')
+            if versions and year<=int(commission_month()[:4]):
+                raise HTTPException(409,'Published years that have started are kept for historical commissions.')
+            # Remove the whole year atomically. Retain the file outside the
+            # active YYYY.json catalog for recovery and allow reusing the year.
+            store=rules_directory()
+            try:
+                archive=store/'deleted'
+                archive.mkdir(exist_ok=True)
+                (store/f'{year}.json').replace(archive/f'{year}-{secrets.token_hex(12)}.json')
+            except OSError:
+                raise HTTPException(503,'Could not delete the year. Check storage permissions.')
+            preview_tokens.clear()
+            return {'deleted':year}
         if change.action=='discard':
             if year not in drafts:
                 raise HTTPException(409,'No saved draft for this year.')

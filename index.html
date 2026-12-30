@@ -79,15 +79,15 @@
 </section></main>
 <dialog id="rules-editor" aria-labelledby="rules-title">
  <div class="editor-shell">
-  <div class="editor-top"><h2 id="rules-title">Commission rules</h2>
-   <select aria-label="Policy year" id="rules-year"></select><button id="rules-copy">Copy to new year</button>
-   <button id="rules-close" aria-label="Close rules">×</button>
+  <div class="editor-top">
+   <h2 id="rules-title">Commission rules</h2>
+   <select aria-label="Policy year" id="rules-year"></select>
+   <button id="rules-copy" type="button">+ New year</button>
+   <details id="year-options"><summary>Year options</summary><div id="year-actions"></div></details>
+   <button id="rules-close" aria-label="Close rules" type="button">×</button>
   </div>
-  <div class="editor-body">
-   <nav id="rules-nav" aria-label="Rule sections"></nav>
-   <select id="rules-jump" aria-label="Rule section"></select>
-   <section id="rules-pane" tabindex="-1"></section>
-  </div>
+  <nav id="rules-nav" aria-label="Rule sections"></nav>
+  <section id="rules-pane" tabindex="-1"></section>
   <div id="rules-alert" role="alert" hidden></div>
   <div id="rules-footer"></div>
  </div>

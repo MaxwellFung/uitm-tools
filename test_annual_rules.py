@@ -163,3 +163,42 @@ class AnnualTests(TestCase):
                 change('publish',confirmation=proof)
                 self.assertEqual(server.rule_catalog(2028,1)['gp'],15)
                 self.assertEqual(server.rule_catalog(2028,2)['gp'],30)
+
+    def test_delete_added_year_requires_confirmation_and_current_revision(self):
+        with TemporaryDirectory() as d,patch.object(server,'commission_dir',Path(d)),patch.object(server.api,'preview',False,create=True):
+            (Path(d)/'commission-policy.json').write_text(json.dumps(self.policy))
+            original=server.rule_catalog()
+            def delete(y,revision,confirmation=''):
+                action=server.RulesAction(action='delete',year=y,revision=revision,confirmation=confirmation)
+                return server.edit_rules(action,'test')
+            def blocked(*args):
+                with self.assertRaises(HTTPException) as caught:
+                    delete(*args)
+                self.assertEqual(caught.exception.status_code,409)
+            added=dict(self.rules,year=2028)
+            server.persist_rules(2028,[],added)
+            draft=server.rule_catalog()
+            blocked(2028,original['revision'],'delete 2028')
+            blocked(2028,draft['revision'])
+            blocked(2028,draft['revision'],'delete 2029')
+            self.assertEqual(delete(2028,draft['revision'],'delete 2028'),{'deleted':2028})
+            self.assertEqual(server.rule_catalog()['drafts'],{})
+            server.persist_rules(2027,[],dict(self.rules,year=2027))
+            blocked(2027,server.rule_catalog()['revision'],'delete 2027')
+            server.persist_rules(2028,[dict(at='now',rules=added)],added)
+            published=server.rule_catalog()
+            with patch.object(server,'commission_month',return_value='2028-01'):
+                blocked(2028,published['revision'],'delete 2028')
+            with patch.object(server,'commission_month',return_value='2027-12'):
+                delete(2028,published['revision'],'delete 2028')
+                final=server.rule_catalog()
+                self.assertEqual(final['plans'],original['plans'])
+                self.assertNotIn(2028,final['drafts'])
+                self.assertNotIn(2028,final['history'])
+                self.assertIn(2027,final['drafts'])
+                with self.assertRaises(HTTPException) as err:
+                    server.commission_report('2028-06')
+                self.assertEqual(err.exception.status_code,422)
+            backups=list((server.rules_directory()/'deleted').glob('2028-*.json'))
+            self.assertEqual(len(backups),2)
+            self.assertTrue(any(json.loads(f.read_text())['versions'] for f in backups))

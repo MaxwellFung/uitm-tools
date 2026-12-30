@@ -449,10 +449,10 @@ function scopeSummary(r){
 
 // Annual policy editor. Only authenticated server previews can be published.
 (()=>{
- const dialog=$('rules-editor'),pane=$('rules-pane'),nav=$('rules-nav'),jump=$('rules-jump'),foot=$('rules-footer'),year=$('rules-year'),alert=$('rules-alert');
+ const dialog=$('rules-editor'),pane=$('rules-pane'),nav=$('rules-nav'),options=$('year-options'),actions=$('year-actions'),foot=$('rules-footer'),year=$('rules-year'),alert=$('rules-alert');
  const monthNames=Array.from({length:12},(_,i)=>new Date(2000,i,1).toLocaleString('en-GB',{month:'short'}));
  const clone=v=>JSON.parse(JSON.stringify(v));
- let book,plan,section,dirty=false,person='base',expandedAgent=null,comparison=null,reference,busy=false,seq=0;
+ let book,plan,section,dirty=false,person=0,comparison=null,reference,busy=false,seq=0;
  const ctrl=(tag,c,...children)=>{
   const el=node(tag);el.className=c;el.append(...children);return el;
  };
@@ -517,7 +517,7 @@ function scopeSummary(r){
  }
  function setBusy(value){
   busy=value;
-  for(const el of [pane,nav,jump,foot,year,$('rules-copy')])el.inert=value;
+  for(const el of [pane,nav,options,foot,year,$('rules-copy')])el.inert=value;
   dialog.setAttribute('aria-busy',String(value));
  }
  async function requestRules(query='',body){
@@ -536,39 +536,84 @@ function scopeSummary(r){
  }
  function choose(y){
   plan=clone(book.drafts[y]||book.plans[y]);dirty=false;comparison=null;
-  section='sales';person=plan.people[0].bands?'0':'base';expandedAgent=null;
   const latest=Math.min(Number(book.current.slice(0,4)),plan.year);
   const yr=Object.keys(book.plans).filter(k=>+k<=latest).sort().at(-1);
   reference=payPeriod?.startsWith(yr)&&payPeriod<=book.current?payPeriod:yr+'-'+(yr===book.current.slice(0,4)?book.current.slice(5):'12');
-  info();render();
+  go('sales');
  }
  function mayLeave(){return !dirty||confirm('Discard unsaved edits to '+plan.year+'?')}
+ function defaultYear(){
+  const years=Object.keys(book.plans);
+  return [payPeriod.slice(0,4),book.current.slice(0,4)].find(y=>book.plans[y])||years.at(-1);
+ }
  $('manage-rules').onclick=()=>{
-  pane.replaceChildren(hint('Loading rules…'));nav.replaceChildren();foot.replaceChildren();year.replaceChildren();jump.replaceChildren();
+  pane.replaceChildren(hint('Loading rules…'));nav.replaceChildren();foot.replaceChildren();year.replaceChildren();actions.replaceChildren();
+  year.disabled=true;options.hidden=$('rules-copy').hidden=true;
   dialog.showModal();
   run(async active=>{
    const data=await requestRules();if(!active())return;
-   book=data;choose(book.plans[payPeriod.slice(0,4)]?payPeriod.slice(0,4):Object.keys(book.plans).at(-1));
+   book=data;choose(defaultYear());
   });
  };
- dialog.oncancel=e=>{if(busy||!mayLeave())e.preventDefault()};
- dialog.onclose=()=>{seq++;setBusy(false);book=plan=comparison=null;dirty=false;pane.replaceChildren();nav.replaceChildren();foot.replaceChildren();jump.replaceChildren();info()};
+ dialog.oncancel=e=>{
+  if(options.open){e.preventDefault();options.open=false;options.firstChild.focus();return}
+  if(busy||!mayLeave())e.preventDefault();
+ };
+ dialog.onclose=()=>{seq++;setBusy(false);book=plan=comparison=null;dirty=false;options.open=false;
+  for(const el of [nav,pane,foot,actions,year])el.replaceChildren();info()};
  $('rules-close').onclick=()=>{if(!busy&&mayLeave())dialog.close()};
+ dialog.addEventListener('click',e=>{if(!options.contains(e.target))options.open=false});
+ dialog.addEventListener('focusin',e=>{if(!options.contains(e.target))options.open=false});
  window.addEventListener('beforeunload',e=>{if(dialog.open&&dirty){e.preventDefault();e.returnValue=''}});
  year.onchange=()=>{if(mayLeave())choose(year.value);else year.value=plan.year};
- $('rules-copy').onclick=()=>{
+ $('rules-copy').onclick=()=>go('create');
+ function yearActions(){
+  const y=plan.year;
+  actions.replaceChildren();
+  if(book.plans[y])actions.append(button('Version history',()=>go('history')));
+  if(book.drafts[y]&&book.plans[y])actions.append(button('Discard draft',()=>{
+   if(confirm('Discard the shared draft and any edits for '+y+'? Published rules will stay unchanged.'))submit('discard');
+  }));
+  if(!book.originals.includes(y)&&(!book.plans[y]||y>Number(book.current.slice(0,4)))){
+   actions.append(button('Delete year',()=>go('delete'),'re-danger'));
+  }
+ }
+ function yearForm(){
+  const y=plan.year,creating=section==='create';
   const years=Object.keys({...book.plans,...book.drafts});
-  const y=prompt('Copy these rules and targets to a new year',String(Math.max(...years,plan.year)+1));
-  if(y===null)return;
-  if(!/^\d{4}$/.test(y)||+y<2026||+y>2199||years.includes(y)||+y===plan.year){info('Enter an unused year between 2026 and 2199.');return}
-  if(dirty&&!confirm('Move your current edits into a new '+y+' draft? The original year will stay unchanged.'))return;
-  plan.year=+y;section='sales';person=plan.people[0].bands?'0':'base';comparison=null;changed();render();
- };
+  const inputYear=number(Math.max(...years,y)+1,()=>{},'New year');
+  inputYear.min=2026;inputYear.max=2199;inputYear.step=1;inputYear.oninput=()=>info();
+  function confirmYear(){
+   if(creating){
+    const next=inputYear.valueAsNumber;
+    if(!inputYear.checkValidity()||!Number.isInteger(next)||next===y||years.includes(String(next))){
+     info('Enter an unused year between 2026 and 2199.');inputYear.focus();return;
+    }
+    if(dirty&&!confirm('Carry your unsaved edits into '+next+' only?'))return;
+    plan.year=next;changed();go('sales');
+   }else if(!years.includes(String(y)))choose(defaultYear());
+   else submit('delete');
+  }
+  const message=book.plans[y]?'Remove all 12 months from reports, along with the published rules and any draft.':
+     book.drafts[y]?'Remove the shared draft and any unsaved edits for everyone.':'Discard this unsaved copy.';
+  const area=ctrl('div','re-year-form');
+  area.append(heading(creating?'New commission year':'Delete '+y+'?',
+   creating?'Copy the people, targets and rules from '+y+'. You can edit the copy before publishing.':message+' Other years and AutoCount records will stay unchanged.'));
+  if(creating){
+   area.append(field('Year',inputYear));
+   inputYear.onkeydown=e=>{if(e.key==='Enter')confirmYear()};
+  }
+  area.append(line(button('Cancel',()=>go('sales')),button(creating?'Create draft':'Delete '+y,confirmYear,creating?'primary':'re-remove')));
+  pane.append(area);
+  if(creating){inputYear.focus();inputYear.select()}
+ }
  function submit(action){
   const y=plan.year;
   const body={action,year:y,revision:book.revision,rules:plan,period:reference,confirmation:comparison?.confirmation||''};
+  if(action==='delete'||action==='discard')body.rules=null;
+  if(action==='delete')body.confirmation='delete '+y;
   run(async active=>{
-   info(action==='preview'?'Comparing both policies on the same receipts…':'Saving…');
+   info(action==='preview'?'Comparing the same receipts…':action==='delete'?'Deleting year…':'Saving…');
    const data=await requestRules('',body);if(!active())return;info();
    if(action==='preview'){comparison=data;render();return}
    dirty=false;
@@ -576,150 +621,263 @@ function scopeSummary(r){
     if(!payPeriod.startsWith(String(y)))payPeriod=y+'-01';
     dialog.close();loadCommission();return;
    }
+   const published=!!book.plans[y];
    const updated=await requestRules();if(!active())return;
    book=updated;
    if(action==='draft'){
     plan=clone(book.drafts[y]);render(true);status();
-   }else choose(book.plans[y]?y:Object.keys(book.plans).at(-1));
+   }else if(action==='delete'){
+    if(payPeriod.startsWith(String(y)))payPeriod='';
+    choose(defaultYear());
+    if(published)loadCommission();
+    $('rule-state').textContent=y+' deleted';
+   }else choose(y);
   });
  }
- function go(key){section=key;expandedAgent=null;info();render()}
+ function go(key){
+  section=key;info();render();
+  if(section!=='create'&&!busy)pane.focus({preventScroll:true});
+ }
  function render(keep=false){
   const top=keep?pane.scrollTop:0;
   const opened=keep?[...pane.querySelectorAll('details')].map(d=>d.open):[];
   const years=[...new Set([...Object.keys(book.plans),...Object.keys(book.drafts),String(plan.year)])].sort();
   year.replaceChildren(...years.map(y=>new Option(y+(book.drafts[y]?' · Draft':''),y)));
-  year.value=plan.year;year.disabled=$('rules-copy').disabled=!!comparison;
-  pane.replaceChildren();nav.replaceChildren();jump.replaceChildren();
-  dialog.classList.toggle('reviewing',!!comparison);
+  year.value=plan.year;
+  const form=section==='create'||section==='delete';
+  const locked=!!comparison||form;
+  year.disabled=locked;options.open=false;
+  options.hidden=$('rules-copy').hidden=locked;
+  pane.replaceChildren();nav.replaceChildren();
+  foot.hidden=form;nav.hidden=locked;
   if(comparison){showComparison();controls();pane.scrollTop=0;return}
-  function item(id,label){
-   const b=button(label,()=>go(id));if(id===section)b.setAttribute('aria-current','page');
-   nav.append(b);jump.add(new Option(label,id));
+  if(form){yearForm();pane.scrollTop=0;return}
+  yearActions();
+  const main=section==='sales'||section==='other';
+  if(main){
+   for(const [key,label] of [['sales','Targets & rates'],['other','Other rules']]){
+    const b=button(label,()=>go(key));if(section===key)b.setAttribute('aria-current','page');
+    nav.append(b);
+   }
+  }else{
+   const salesPage=['person','shared','principals','history'].includes(section);
+   nav.append(button(salesPage?'‹  Targets & rates':'‹  Other rules',()=>go(salesPage?'sales':'other'),'re-back'));
   }
-  nav.append(node('small','Core rules'));
-  item('sales','Sales checkpoints');item('people','People & targets');item('terms','Eligibility');item('customers','Customer increases');
-  nav.append(node('small','Special rules'));
-  plan.specials.forEach((r,i)=>item('rule'+i,(r.enabled?'':'Off · ')+r.name));
-  const add=button('+ Add rule',newRule,'re-add');nav.append(add);jump.add(new Option('+ Add rule','add'));
-  nav.append(node('small','Annual'));item('pools','Incentive pools');item('history','Version history');
-  jump.value=section;jump.onchange=()=>jump.value==='add'?newRule():go(jump.value);
   if(section.startsWith('rule'))special(Number(section.slice(4)));
-  else ({sales,people,terms,customers,pools,history:historyPane})[section]();
-  pane.querySelectorAll('details').forEach((d,i)=>{if(opened[i])d.open=true});
+  else ({sales,other,person:editPerson,shared,principals,terms,customers,pools,history:historyPane})[section]();
+  pane.querySelectorAll('details').forEach((d,i)=>{if(opened[i]!=null)d.open=opened[i]});
   controls();pane.scrollTop=top;
  }
- function checkpoints(steps,title,award=false){
+ function checkpoints(steps,title,award=false,onEdit=()=>{},target=null){
   const rows=steps.map(([at,v],i)=>{
-   const min=number(at,x=>steps[i][0]=x,title+' minimum '+(i+1));
+   const min=number(at,x=>{steps[i][0]=x;onEdit()},title+' minimum '+(i+1));
    min.disabled=i===0&&!award;
-   const value=number(v,x=>steps[i][1]=x,title+' payout '+(i+1),award?'RM':'Review');
-   const del=button('×',()=>remove(steps,i),'re-delete','Remove checkpoint '+(i+1));
+   const value=number(v,x=>{steps[i][1]=x;onEdit()},title+' payout '+(i+1),award?'RM':'Review');
+   const del=button('×',()=>{onEdit();remove(steps,i)},'re-delete','Remove checkpoint '+(i+1));
    del.disabled=(!award&&i===0)||steps.length===1;
-   return [min,value,del];
+   const salesAt=node('span');salesAt.className='re-sales-at';
+   return [min,...(target?[salesAt]:[]),value,del];
   });
-  return stack(table(['Minimum achieved (%)',award?'Pool (RM)':'Commission (%)',''],rows),
-    line(button('+ Add checkpoint',()=>{steps.push([Number(steps.at(-1)[0])+10,steps.at(-1)[1]]);redraw()},'re-link')));
+  const content=stack(table(['Target reached (%)',...(target?['Sales (RM)']:[]),award?'Pool (RM)':'Commission (%)',''],rows),
+    line(button('+ Add checkpoint',()=>{onEdit();steps.push([Number(steps.at(-1)[0])+10,steps.at(-1)[1]]);redraw()},'re-link')));
+  if(target){
+   const show=()=>{
+    const amounts=target();
+    content.querySelectorAll('.re-sales-at').forEach((el,i)=>{
+     const percent=steps[i][0];
+     el.textContent=percent==null?'—':rangeText(amounts.map(x=>x==null?null:x*percent/100));
+    });
+   };
+   content.updateSales=show;content.addEventListener('input',show);show();
+  }
+  return content;
+ }
+ function inherited(i){
+  if(i===plan.people.length-1)return null;
+  const numbers=Object.values(plan.targets).map(row=>row[i]).filter(v=>v!=null);
+  return numbers.length?numbers.reduce((a,b)=>a+b,0):null;
+ }
+ function targets(i){
+  const base=inherited(i);
+  return plan.people[i].targets.map(t=>t??base);
+ }
+ function rangeText(values){
+  const amounts=values.filter(v=>v!=null);
+  if(!amounts.length)return '—';
+  const lo=Math.min(...amounts),hi=Math.max(...amounts);
+  return lo===hi?fmt.format(lo):fmt.format(lo)+'–'+fmt.format(hi);
+ }
+ function monthlySummary(i){
+  const values=targets(i),parts=[];
+  for(let a=0;a<12;){
+   let b=a;
+   while(b<11&&values[b+1]===values[a])b++;
+   parts.push(monthNames[a]+(a===b?'':'–'+monthNames[b])+' '+(values[a]==null?'pending':'RM '+fmt.format(values[a])));
+   a=b+1;
+  }
+  return parts.join(' · ');
+ }
+ function targetInput(i,update=()=>{}){
+  const p=plan.people[i],base=inherited(i);
+  const entry=number(null,v=>{
+   p.targets.fill(v);entry.title=monthlySummary(i);entry.placeholder=base==null?'Set target':fmt.format(base);update();
+  },'Monthly target for '+p.name);
+  function sync(){
+   const varies=p.targets.some(t=>t!==p.targets[0]),fromPrincipal=base!=null&&p.targets[0]==null&&!varies;
+   const editing=document.activeElement===entry;
+   entry.type=editing?'number':'text';
+   entry.value=varies||p.targets[0]==null?'':editing?p.targets[0]:fmt.format(p.targets[0]);
+   const values=targets(i);
+   entry.placeholder=varies?(editing?'Set all months':values.includes(null)?'Varies':rangeText(values)):fromPrincipal?fmt.format(base):'Set target';
+   entry.title=monthlySummary(i);
+   entry.classList.toggle('inherited',fromPrincipal||varies);
+   entry.classList.toggle('varies',varies);
+  }
+  entry.className='re-target-input';
+  entry.onfocus=()=>{sync();entry.select()};
+  entry.onpaste=e=>{
+   const raw=e.clipboardData.getData('text').trim();
+   if(!/^(?:RM\s*)?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?$/i.test(raw))return;
+   e.preventDefault();entry.value=raw.replace(/^RM\s*|,/gi,'');entry.dispatchEvent(new Event('input'));
+  };
+  entry.onblur=sync;
+  entry.sync=sync;sync();
+  return entry;
+ }
+ function scales(bands){
+  const wrap=ctrl('div','re-scale');
+  if(bands.length===1&&bands[0][1]==null){wrap.append(node('span','Rates pending'));return wrap}
+  for(const [at,pct] of bands){
+   if(at===0&&pct===0&&bands.length>1)continue;
+   wrap.append(ctrl('span','re-pair',node('span',(at??'—')+'%'),node('span','→'),node('b',pct==null?'Review':pct+'%')));
+  }
+  return wrap;
  }
  function sales(){
-  const reps=plan.people.slice(0,-1),mgr=plan.people.at(-1);
-  const options=[['base','Default for reps'],['manager','Manager · '+mgr.name],...reps.map((p,i)=>[String(i),p.name+(p.bands?' · Custom':'')])];
-  const who=select(options,person,v=>{person=v;render()},'Rate schedule');
-  const p=reps[Number(person)];
-  const steps=person==='manager'?plan.managerBands:p?.bands||plan.repBands;
-  pane.append(heading('Sales checkpoints','The highest checkpoint reached sets the rate on eligible collections for that invoice month.'),
-    line(field('Rate schedule',who),...(p?[button(p.bands?'Use default':'Customize rates',()=>{
-     if(p.bands&&!confirm('Replace this personal scale with the default?'))return;
-     p.bands=p.bands?null:clone(plan.repBands);redraw();
-    })]:[])));
-  if(person==='base')pane.append(hint('Applies to '+(reps.filter(x=>!x.bands).map(x=>x.name).join(', ')||'new representatives')+'.'));
-  if(p&&!p.bands)pane.append(hint('Using the default scale. Customize to edit this person separately.'));
-  const box=checkpoints(steps,'Sales');
-  if(p&&!p.bands)box.querySelectorAll('input,button').forEach(e=>e.disabled=true);
-  pane.append(box,hint('Enter checkpoints in ascending order. A blank rate flags the band for review. Zero pays no commission.'));
-  const sample=number(100,()=>{},'Test achievement');
-  sample.oninput=update;const result=node('strong');
-  function update(){
-   const picked=steps.filter(s=>s[0]!=null&&s[0]<=sample.valueAsNumber).at(-1);
-   result.textContent=picked?.[1]==null?'Review':fmt.format(picked[1])+'% commission';
-  }
-  box.addEventListener('input',update);update();
-  pane.append(ctrl('div','re-example',node('span','At'),sample,node('span','% achieved'),node('span','→'),result));
-  const compare=fold('Compare all rates');
-  function refreshScales(){
-   const scales=table(['Person','Rate scale'],plan.people.map((who,i)=>[button(who.name,()=>{person=i===reps.length?'manager':String(i);render()},'re-link'),
-     (i===reps.length?plan.managerBands:who.bands||plan.repBands).map(([a,r])=>(a??'—')+'% → '+(r==null?'Review':r+'%')).join('  ·  ')]));
-   compare.replaceChildren(compare.firstChild,scales);
-  }
-  compare.ontoggle=()=>{if(compare.open)refreshScales()};
-  box.addEventListener('input',()=>{if(compare.open)refreshScales()});
-  pane.append(compare);
- }
- function people(){
-  const reps=plan.people.slice(0,-1);
-  const inherited=i=>{
-   const nums=Object.values(plan.targets).map(row=>row[i]).filter(v=>v!=null);
-   return nums.length?amount(nums.reduce((a,b)=>a+b,0)):'Pending';
-  };
-  pane.append(heading('People & targets','Set a monthly target in RM for the year. Open a person for month-by-month changes. Blank targets use principal totals where available.'));
-  const rows=plan.people.map((p,i)=>{
-   const same=p.targets.every(v=>v===p.targets[0]);
-   const target=number(same?p.targets[0]:null,v=>p.targets.fill(v),'Monthly target for '+p.name,same?inherited(i):'Varies');
-
-   if(!same)target.disabled=true;
-   return [button(i===reps.length?p.name+' · Manager':p.name||'New rep',()=>{expandedAgent=expandedAgent===i?null:i;render(true)},'re-link'),
-    p.code,target,button(expandedAgent===i?'Close':'Edit',()=>{expandedAgent=expandedAgent===i?null:i;render(true)},'','Edit '+p.name)];
+  const group=plan.people.slice(0,-1);
+  const bar=ctrl('div','re-bar',hint('Enter a target once for all 12 months. Edit a person to vary it by month.'),
+    button('Edit shared rates',()=>go('shared'),'re-link'));
+  const list=ctrl('div','re-roster');
+  list.append(ctrl('div','re-roster-head',node('span','Person'),node('span','Monthly target (RM)'),node('span','Target reached  →  Commission')));
+  plan.people.forEach((p,i)=>{
+   const manager=i===group.length;
+   const edit=()=>{person=i;go('person')};
+   const label=stack(node('b',p.name||'New person'));
+   if(manager)label.append(node('small','Manager'));
+   const cell=ctrl('div','re-amount',targetInput(i));
+   const scale=scales(manager?plan.managerBands:p.bands||plan.repBands);
+   const row=ctrl('div','re-person',label,cell,scale,button('Edit',edit,'re-link','Edit '+p.name));
+   row.onclick=e=>{if(!e.target.closest('input,button,.re-amount'))edit()};
+   list.append(row);
   });
-  pane.append(table(['Person','Agent code','Monthly RM',''],rows));
-  if(expandedAgent!=null){
-   const i=expandedAgent,p=plan.people[i],manager=i===reps.length;
-   const box=ctrl('div','re-card',node('h4',manager?'Manager':p.name||'New representative'));
-   const code=input(p.code,v=>p.code=v.trim().toUpperCase(),'Agent code');
-   box.append(grid(field('Name',input(p.name,v=>p.name=v,'Name')),field('Agent code',code)));
-   const months=ctrl('div','re-months');
-   monthNames.forEach((m,j)=>months.append(field(m,number(p.targets[j],v=>p.targets[j]=v,m+' target',inherited(i)))));
-   box.append(months,line(button('Use January for all months',()=>{p.targets.fill(p.targets[0]);redraw()},'re-link'),
-    button('Clear monthly overrides',()=>{p.targets.fill(null);redraw()},'re-link')));
-   if(!manager)box.append(field('Unit target (reference)',number(p.unitTarget,v=>p.unitTarget=v,'Unit target','Optional')));
-   box.append(hint('Agent codes link to invoices. Check any filters using the old code after a change.'));
-   const done=button('Done',()=>{expandedAgent=null;render(true)},'primary');
-   const actions=line(done);
-   if(!manager&&reps.length>1)actions.append(button('Remove rep',()=>{
-    if(!confirm('Remove this person and their targets from this year? Check special rule assignments before publishing.'))return;
-    plan.people.splice(i,1);Object.values(plan.targets).forEach(r=>r.splice(i,1));
-    expandedAgent=null;person='base';redraw();
-   },'re-danger'));
-   box.append(actions);pane.append(box);requestAnimationFrame(()=>box.scrollIntoView({block:'nearest'}));
+  const add=button('+ Add person',()=>{
+   person=group.length;
+   plan.people.splice(person,0,{code:'',name:'',targets:Array(12).fill(null),unitTarget:null,bands:null});
+   changed();go('person');pane.querySelector('[aria-label="Name"]').focus();
+  },'re-link');
+  pane.append(bar,list,ctrl('div','re-bar',add,button('Targets by principal',()=>go('principals'),'re-link')));
+ }
+ function editPerson(){
+  const i=person,p=plan.people[i],manager=i===plan.people.length-1,isNew=!p.name||!p.code;
+  const title=node('h3',p.name||'New person');
+  const profile=fold('Person details',
+   grid(field('Name',input(p.name,v=>{p.name=v;title.textContent=v||'New person'},'Name')),
+        field('AutoCount agent code',input(p.code,v=>p.code=v.trim().toUpperCase(),'Agent code'))));
+  if(p.unitTarget!=null)profile.append(field('Unit target (reference)',number(p.unitTarget,v=>p.unitTarget=v,'Unit target')));
+  profile.append(hint('The agent code links invoices to this person. Check rule filters after changing it.'));
+  if(!manager&&plan.people.length>2)profile.append(button('Remove person',()=>{
+   if(p.name&&!confirm('Remove '+p.name+' and their targets from '+plan.year+'? Check rule assignments before publishing.'))return;
+   plan.people.splice(i,1);Object.values(plan.targets).forEach(r=>r.splice(i,1));
+   changed();go('sales');
+  },'re-danger'));
+  const top=ctrl('div','re-bar',title,button('Done',()=>go('sales')));
+  pane.append(top);
+  if(isNew){profile.open=true;pane.append(profile)}
+  const months=ctrl('div','re-months');
+  const details=fold('Customize by month',months);
+  const note=hint('');
+  const all=targetInput(i,()=>{
+   months.querySelectorAll('input').forEach(el=>el.value=all.value);
+   refresh();
+  });
+  function refresh(){
+   const varied=p.targets.some(t=>t!==p.targets[0]);
+   note.textContent=varied?monthlySummary(i):p.targets[0]==null&&inherited(i)!=null?'Using the sum of principal targets.':
+     'One amount for January through December.'+(inherited(i)!=null?' Clear to use principal targets.':'');
+   details.firstChild.textContent=varied?'Edit monthly exceptions':'Customize by month';
+   checkpointsBox.updateSales();
   }
-  pane.append(button('+ Add representative',()=>{
-   expandedAgent=reps.length;
-   plan.people.splice(reps.length,0,{code:'',name:'',targets:Array(12).fill(null),unitTarget:null,bands:null});
-   redraw();pane.querySelector('.re-card input')?.focus();
-  },'re-link'));
-  const principalRows=Object.entries(plan.targets).map(([name,values])=>[
+  monthNames.forEach((m,j)=>months.append(field(m,number(p.targets[j],v=>{
+   p.targets[j]=v;all.sync();refresh();
+  },m+' target',inherited(i)==null?'—':fmt.format(inherited(i))))));
+  pane.append(ctrl('div','re-target',field('Monthly target for all months (RM)',all),note),details);
+  const steps=manager?plan.managerBands:p.bands||clone(plan.repBands);
+  const sharedNotice=hint('');
+  const reset=button('Use shared rates',()=>{
+   if(confirm('Replace these personal rates with the shared rates?')){p.bands=null;redraw()}
+  },'re-link');
+  function scope(){
+   sharedNotice.textContent=manager?'Team sales determine the manager’s rate.':p.bands?'These rates apply only to this person.':
+     'Using shared rates. Editing a checkpoint here changes only this person.';
+   reset.hidden=manager||!p.bands;
+  }
+  const checkpointsBox=checkpoints(steps,'Sales',false,()=>{if(!manager)p.bands=steps;scope()},()=>targets(i));
+  scope();refresh();
+  pane.append(ctrl('div','re-bar',node('h4','Commission checkpoints'),reset),sharedNotice,checkpointsBox,
+   hint('The highest checkpoint reached sets the rate. A blank rate means review. Zero pays no commission.'));
+  if(!isNew)pane.append(profile);
+ }
+ function shared(){
+  const names=plan.people.slice(0,-1).filter(p=>!p.bands).map(p=>p.name);
+  pane.append(heading('Shared rates',names.length?'Applies to '+names.join(', ')+'. Personal rates stay unchanged.':'Used for new representatives. Everyone currently has personal rates.'),
+    checkpoints(plan.repBands,'Sales'),hint('The highest checkpoint reached sets the rate. Leave a rate blank for review or enter 0 for no payout.'));
+ }
+ function principals(){
+  const reps=plan.people.slice(0,-1);
+  const rows=Object.entries(plan.targets).map(([name,values])=>[
    name,...reps.map((p,i)=>number(values[i],v=>values[i]=v,name+' · '+p.name,'—')),
-   button('×',()=>{delete plan.targets[name];redraw()},'re-delete','Remove '+name)]);
-  const principal=fold('Monthly breakdown by principal',hint('Monthly overrides above take priority. Scroll across for all representatives.'),
-   table(['Principal',...reps.map(p=>p.name),''],principalRows),
+   button('×',()=>{if(confirm('Remove '+name+' from all principal targets?')){delete plan.targets[name];redraw()}},'re-delete','Remove '+name)]);
+  pane.append(heading('Targets by principal','Each column adds up to a monthly target. A target entered directly for a person takes priority.'),
+   table(['Principal',...reps.map(p=>p.name),''],rows),
    button('+ Add principal',()=>{
     const label=prompt('Principal name')?.trim();if(!label)return;
     if(label in plan.targets){info('Choose a unique principal name.');return}
-    plan.targets[label]=reps.map(()=>null);redraw();pane.querySelector('details').open=true;
+    plan.targets[label]=reps.map(()=>null);redraw();pane.querySelector('tr:last-child input')?.focus();
    },'re-link'));
-  pane.append(principal);
+ }
+ function other(){
+  const list=ctrl('div','re-list');
+  function item(key,label,description){
+   const b=button('',()=>go(key),'re-option',label);
+   b.append(node('b',label),node('span',description),node('i','›'));list.append(b);
+  }
+  const names=plan.increases.map(x=>x.name+' +'+x.percent+'%');
+  item('terms','Payment eligibility',plan.gp+'% minimum margin · '+plan.window+' months · '+(plan.full?'Full payment':'Proportional payments'));
+  item('customers','Customer increases',names.join(' · ')||'No increases');
+  item('pools','Annual incentives',plan.pools.length+' principal pools');
+  const specialList=ctrl('div','re-list');
+  plan.specials.forEach((r,i)=>{
+   const b=button('',()=>go('rule'+i),'re-option',r.name);
+   const pay=[['Rep',r.rep],['Manager',r.manager]].filter(([,p])=>p.kind!=='off').map(([who,p])=>who+' '+({percent:p.value+'%',unit:'RM '+p.value+' per '+p.uom,tier:'tiered rates',ladder:'unit bonuses'})[p.kind]);
+   b.append(node('b',r.name||'New rule'),stack(node('span',scopeSummary(r)),node('small',pay.join(' · ')||'No payout')),
+    node('small',!r.enabled?'Off':r.mode==='add'?'Bonus':'Replacement'),node('i','›'));specialList.append(b);
+  });
+  pane.append(list,ctrl('div','re-bar',node('h4','Special rules'),button('+ Add rule',newRule,'re-link')));
+  if(plan.specials.length)pane.append(specialList);
+  else pane.append(hint('Add a rule for specific products, customers or agents.'));
  }
  function terms(){
-  pane.append(heading('Eligibility','These conditions apply to invoices issued in '+plan.year+'.'),
+  pane.append(heading('Payment eligibility','These conditions apply to invoices issued in '+plan.year+'.'),
    grid(field('Minimum gross margin (%)',number(plan.gp,v=>plan.gp=v,'Minimum gross margin')),
     field('Payment window (months)',number(plan.window,v=>plan.window=v,'Payment window'))),
    field('Partial receipts',select([['share','Pay in proportion to receipts'],['full','Wait for full payment']],plan.full?'full':'share',v=>{plan.full=v==='full';changed()},'Partial receipts')),
    hint('The invoice date starts the window. The last day counts. Missing costs and disputed allocations require review.'),
-   tags('Excluded agent codes',plan,'ignored','None'),
+   fold('Agent and customer exclusions',tags('Excluded agent codes',plan,'ignored','None'),
    hint('An explicit replacement rule for an excluded code can still pay the manager, for example on tender sales.'),
-   tags('Customers excluded from standard override',plan,'noOverride','None'),
-   tags('Rental product codes',plan,'rentals','None'),
+   tags('Customers excluded from standard override',plan,'noOverride','None')),
+   fold('Rental products',tags('Rental product codes',plan,'rentals','None'),
    tags('Products needing rental verification',plan,'uncertain','None'),
-   hint('Separate codes with commas. A confirmed rental takes precedence over rental verification.'));
+   hint('Separate codes with commas. A confirmed rental takes precedence over rental verification.')));
  }
  function customers(){
   pane.append(heading('Customer increases','Increase the calculated commission on every matching invoice for the sales rep and manager. Sales and targets stay the same.'));
@@ -774,28 +932,28 @@ function scopeSummary(r){
  function special(i){
   const r=plan.specials[i];
   const move=dir=>{plan.specials.splice(i,1);plan.specials.splice(i+dir,0,r);section='rule'+(i+dir);redraw()};
-  const earlier=button('↑',()=>move(-1),'','Move rule earlier'),later=button('↓',()=>move(1),'','Move rule later');
+  const earlier=button('Move up',()=>move(-1)),later=button('Move down',()=>move(1));
   earlier.disabled=i===0;later.disabled=i===plan.specials.length-1;
-  const name=input(r.name,v=>r.name=v,'Rule name');
-  name.onchange=()=>{nav.querySelector('[aria-current]').textContent=r.name;jump.selectedOptions[0].textContent=r.name};
-  pane.append(heading('Special rule','Rules run from top to bottom. The first matching replacement wins. All matching additional bonuses stack.'),
-   line(field('Rule name',name),toggle('Enabled',r.enabled,v=>{r.enabled=v;redraw()}),earlier,later),
-   grid(field('Effect',select([['replace','Replace standard & override'],['add','Add a bonus']],r.mode,v=>{r.mode=v;changed()},'Effect')),
-    field('Transaction',select([['any','Sales and rentals'],['sale','Sales only'],['rental','Rentals only']],r.channel,v=>{r.channel=v;changed()},'Transaction'))),
-   node('h4','Which invoices qualify?'),hint('Match every filled field. Separate alternatives with commas. Blank fields include all.'),
-   grid(tags('Product codes',r,'products'),tags('Principal names',r,'principals'),tags('Customer codes',r,'customers'),tags('Sales agent codes',r,'agents')),
-   fold('Choose sales agents',ctrl('div','re-grid',...plan.people.map(p=>toggle(p.name+' · '+p.code,r.agents.some(a=>a.toUpperCase()===p.code.toUpperCase()),checked=>{
+  const choose=fold('Choose sales agents',ctrl('div','re-grid',...plan.people.map(p=>toggle(p.name+' · '+p.code,r.agents.some(a=>a.toUpperCase()===p.code.toUpperCase()),checked=>{
     r.agents=r.agents.filter(a=>a.toUpperCase()!==p.code.toUpperCase());if(checked)r.agents.push(p.code);
     pane.querySelector('[aria-label="Sales agent codes"]').value=r.agents.join(', ');
-   })))),
-
-   fold('Exceptions'+(r.exceptProducts.length+r.exceptCustomers.length?' · '+(r.exceptProducts.length+r.exceptCustomers.length):''),grid(tags('Exclude products',r,'exceptProducts','None'),tags('Exclude customers',r,'exceptCustomers','None'))),
-   grid(paymentEditor(r.rep,'Sales rep'),paymentEditor(r.manager,'Manager')),
-   line(button('Duplicate',()=>{
-    const copy=clone(r);copy.name+=' copy';plan.specials.splice(i+1,0,copy);changed();go('rule'+(i+1));
-   }),button('Delete rule',()=>{if(confirm('Delete '+r.name+' from this draft?')){plan.specials.splice(i,1);changed();go('sales')}},'re-danger')));
+  }))));
+  const filters=fold('Customer, agent and product filters',
+    grid(tags('Customer codes',r,'customers'),tags('Sales agent codes',r,'agents'),tags('Principal names',r,'principals'),
+    field('Transaction',select([['any','Sales and rentals'],['sale','Sales only'],['rental','Rentals only']],r.channel,v=>{r.channel=v;changed()},'Transaction'))),
+    choose,grid(tags('Exclude products',r,'exceptProducts','None'),tags('Exclude customers',r,'exceptCustomers','None')),
+    hint('All filled filters must match. Use commas to list alternatives.'));
+  filters.open=r.channel!=='any'||[r.customers,r.agents,r.principals,r.exceptProducts,r.exceptCustomers].some(a=>a.length);
+  const actions=fold('Order and options',
+    hint('The first matching replacement wins. All matching bonuses apply.'),
+    line(earlier,later,button('Duplicate',()=>{
+     const copy=clone(r);copy.name+=' copy';plan.specials.splice(i+1,0,copy);changed();go('rule'+(i+1));
+    }),button('Delete rule',()=>{if(confirm('Delete '+r.name+' from this draft?')){plan.specials.splice(i,1);changed();go('other')}},'re-danger')));
+  pane.append(line(field('Rule name',input(r.name,v=>r.name=v,'Rule name')),toggle('Enabled',r.enabled,v=>r.enabled=v)),
+   grid(tags('Product codes',r,'products','All products'),field('Effect',select([['replace','Replace standard & override'],['add','Add a bonus']],r.mode,v=>{r.mode=v;changed()},'Effect'))),
+   filters,grid(paymentEditor(r.rep,'Sales rep'),paymentEditor(r.manager,'Manager')),actions);
   pane.querySelector('[aria-label="Sales agent codes"]').addEventListener('input',()=>{
-   pane.querySelectorAll('details:first-of-type input[type=checkbox]').forEach((e,j)=>e.checked=r.agents.some(a=>a.toUpperCase()===plan.people[j].code.toUpperCase()));
+   choose.querySelectorAll('input').forEach((e,j)=>e.checked=r.agents.some(a=>a.toUpperCase()===plan.people[j].code.toUpperCase()));
   });
  }
  function pools(){
@@ -821,25 +979,22 @@ function scopeSummary(r){
     if(!mayLeave())return;
     run(async active=>{
      const v=await requestRules('?year='+y+'&version='+id);
-     if(active()){plan=v;person='base';changed();go('sales')}
+     if(active()){plan=v;changed();go('sales')}
     });
    })));
   }
-  if(book.drafts[y])pane.append(button('Discard saved draft',()=>{
-   if(confirm('Discard the shared draft for '+y+'? Published rules will stay unchanged.'))submit('discard');
-  },'re-danger'));
  }
  function showComparison(){
   const c=comparison,before=c.before.rows,after=c.after.rows;
-  const options=Object.keys(book.plans).flatMap(y=>monthNames.map((m,i)=>[y+'-'+String(i+1).padStart(2,'0'),m+' '+y])).filter(([k])=>k<=book.current);
+  const periods=Object.keys(book.plans).flatMap(y=>monthNames.map((m,i)=>[y+'-'+String(i+1).padStart(2,'0'),m+' '+y])).filter(([k])=>k<=book.current);
   const summary=rows=>rows.reduce((s,r)=>s+r.total,0);
   const delta=v=>(v>0?'+':'')+amount(v);
   const metric=(title,v)=>stack(node('span',title),node('strong',v));
   const left=summary(before),right=summary(after);
-  pane.append(heading('Preview '+plan.year+' rules','Compare the same receipts using the published rates and your draft. Earlier invoice years keep their own rules.'),
-    line(field('Compare on',select(options,reference,v=>{reference=v;submit('preview')},'Comparison month')),hint(c.source)),
+  pane.append(node('h3','Preview '+plan.year+' rules'),
+    line(field('Compare on',select(periods,reference,v=>{reference=v;submit('preview')},'Comparison month')),hint(c.source)),
     ctrl('div','re-totals',metric('Published (RM)',amount(left)),metric('Draft (RM)',amount(right)),metric('Change (RM)',delta(right-left))));
-  if(!reference.startsWith(plan.year))pane.append(hint('Simulation only. This applies your '+plan.year+' draft to '+reference.slice(0,4)+' invoices in the comparison. It will only be published for '+plan.year+'.'));
+  if(!reference.startsWith(plan.year))pane.append(hint('Simulation using '+reference.slice(0,4)+' receipts. Only '+plan.year+' rules will change.'));
   const agents=new Set([...before,...after].map(r=>r.agent));
   pane.append(table(['Person','New target','Rate','Before','After','Change RM'],[...agents].map(k=>{
    const a=before.find(x=>x.agent===k),b=after.find(x=>x.agent===k);
@@ -848,7 +1003,22 @@ function scopeSummary(r){
   const original=book.plans[plan.year];
   const summaryChanges=[];
   if(original){
-   const labels={increases:'Customer increases',people:'People or monthly targets',repBands:'Default sales checkpoints',managerBands:'Manager checkpoints',window:'Payment window',full:'Partial payments',gp:'Minimum margin',ignored:'Excluded agents',noOverride:'Override exclusions',rentals:'Rentals',uncertain:'Rental review',pools:'Annual pools',targets:'Principal targets',memo:'Annual notes'};
+   for(const [i,p] of plan.people.entries()){
+    const old=original.people.find(other=>other.code===p.code);
+    if(!old){summaryChanges.push('Added '+p.name);continue}
+    const edits=[];
+    if(old.name!==p.name||old.unitTarget!==p.unitTarget)edits.push('person details');
+    if(JSON.stringify(old.bands)!==JSON.stringify(p.bands))edits.push('rates');
+    if(JSON.stringify(old.targets)!==JSON.stringify(p.targets)){
+     if(p.targets.every(t=>t===p.targets[0])){
+      edits.push(p.targets[0]!=null?'RM '+fmt.format(p.targets[0])+' per month for all 12 months':
+       inherited(i)!=null?'principal targets for all months':'monthly targets cleared');
+     }else edits.push(monthlySummary(i));
+    }
+    if(edits.length)summaryChanges.push(p.name+' · '+edits.join(', '));
+   }
+   for(const old of original.people)if(!plan.people.some(p=>p.code===old.code))summaryChanges.push('Removed '+old.name);
+   const labels={increases:'Customer increases',repBands:'Shared rates',managerBands:'Manager checkpoints',window:'Payment window',full:'Partial payments',gp:'Minimum margin',ignored:'Excluded agents',noOverride:'Override exclusions',rentals:'Rentals',uncertain:'Rental review',pools:'Annual pools',targets:'Principal targets',memo:'Annual notes'};
    for(const [k,label] of Object.entries(labels))if(JSON.stringify(original[k])!==JSON.stringify(plan[k]))summaryChanges.push(label);
    const prev=original.specials.map(x=>x.name),next=plan.specials.map(x=>x.name);
    for(const name of new Set([...prev,...next])){
@@ -858,7 +1028,8 @@ function scopeSummary(r){
    }
    if(prev.filter(x=>next.includes(x)).join('|')!==next.filter(x=>prev.includes(x)).join('|'))summaryChanges.push('Rule order');
   }
-  pane.prepend(ctrl('div','re-diff',node('strong',original?'Changes':'New policy'),node('span',original?(summaryChanges.join(' · ')||'No changes from published rules'):plan.year+' · '+plan.people.length+' people · '+plan.specials.length+' special rules')));
+  if(summaryChanges.length>2)pane.prepend(fold('Review changes ('+summaryChanges.length+')',...summaryChanges.map(hint)));
+  else pane.prepend(ctrl('div','re-diff',node('strong',original?'Changes':'New year'),node('span',original?(summaryChanges.join(' · ')||'No changes from published rules'):plan.year+' · '+plan.people.length+' people · '+plan.specials.length+' special rules')));
   const warnings=[...c.after.notes,...after.filter(r=>r.issues.length).map(r=>r.name+' · '+r.issues.join(', '))];
   if(warnings.length)pane.append(fold('Needs review ('+warnings.length+')',...warnings.map(hint)));
   if(c.after.pools.length)pane.append(fold('Annual incentives',table(['Principal','Target','Sales YTD','Top pool','Indicative'],c.after.pools)));

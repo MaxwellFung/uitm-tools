@@ -74,18 +74,27 @@ remain pending. Receipts use the invoice month for the earned rate.
 ## Manage rules
 
 Open Commission → Manage rules. All signed-in users can edit one shared draft per year.
-Select an existing year or copy it to a new year. Copying carries forward targets,
-product filters, notes and overrides as well as rates. A new year appears in the
-report and Excel month selector after publication. Drafts do not affect payouts.
+Choose **+ New year** to copy people, targets, exceptions and other rules from the
+selected year. Save the draft to keep it. A new year becomes available in reports
+and Excel after preview and publication. Drafts leave the published report unchanged.
 
-- **Sales checkpoints.** Start at 0% and enter increasing minimum achievements.
-  The highest reached rate applies to all eligible collections. Blank means review,
-  0 means no commission. Individual scales supersede the rep default. The manager
-  has a separate scale for team sales.
-- **People & targets.** Use unique AutoCount agent codes. A monthly override
-  takes priority over the sum of principal rows. Clear a value to inherit the
-  principal total. The last person is the manager. Name changes preserve
-  attribution when the code stays the same.
+- **Targets & rates.** Enter one monthly amount to set all 12 months at once.
+  A range means the person has different targets during the year. Choose Edit
+  to see the exact schedule, change specific months or edit checkpoints together
+  with the target. Clear a target to inherit the sum of principal targets where
+  available. The manager has a separate team target and scale.
+- **Checkpoints.** The highest minimum reached sets the rate on eligible collections.
+  Start at 0% and use increasing minimums. A blank rate requires review, while
+  0 pays no commission. Editing one person's rates creates a personal scale.
+  Edit shared rates to update all representatives still using the common scale.
+  Names and unique AutoCount agent codes are under Person details.
+- **Year options.** Delete a newly added draft or a published future year after
+  confirmation. Original years and published years that have begun are protected.
+  Deleted files move to the private rule store's deleted subfolder for recovery.
+  Discard draft removes only unpublished changes to an existing plan.
+
+Open **Other rules** for the remaining settings.
+
 - **Eligibility.** Define the minimum gross margin, collection window and payment
   timing. Standard sales contribute to targets before margin and payment checks.
   Explicit replacement rules for excluded agents can pay the manager.
@@ -109,7 +118,7 @@ report and Excel month selector after publication. Drafts do not affect payouts.
   Review changes to previously paid periods separately. The confirmation expires
   after 15 minutes and is bound to the session, exact draft and revision.
   A concurrent draft or publication requires reopening the editor.
-- **Version history.** Load a previous version and preview it to republish as
+- **Year options → Version history.** Load a previous version and preview it to republish as
   a new version. The initial 2026/2027 schedules come from the private files
   until first publication. An original snapshot is retained then.
 
@@ -131,7 +140,7 @@ data. Reopening Commission picks up the new view without a service restart.
 Until then, the original view has no OR numbers or amounts for credits. The
 report flags that limitation and holds credited invoices for review.
 
-The Customer increases section under Manage rules applies the invoice year's
+The Customer increases section under Other rules applies the invoice year's
 percentage to every calculated rep and manager commission before cumulative
 rounding. Each debtor code can have one increase. Sales, targets, manual
 adjustments and annual pools stay unchanged. Existing annual rules without a
