@@ -25,10 +25,14 @@ No additional inbound firewall rule, GitHub runner or administrator credentials 
 When using a private repo add -PrivateRepo. Enter a fine-grained, repository-only GitHub token
 with read access to Actions and Contents at the masked prompt. It stays in the restricted
 Uptime directory. Repeat with a replacement token before expiration. Without repository access
-the server retains the installed version. A token is optional for a public repository.
+the server retains the installed version. A token is optional for a public repository. For fast checks on an existing installation, run
+`./Enable-Deploy.ps1 -PrivateRepo` from a verified current checkout in elevated Windows PowerShell.
+The switch also works on public repositories. Use a fine-grained token limited to this repository
+with Actions and Contents read access. The supervisor uses conditional requests and backs off on errors.
+Changing deploy.py on GitHub alone does not replace a running supervisor.
 
 Develop on the Mac, commit and push to main. GitHub Actions runs the Windows checks. The
-server polls GitHub every three minutes and requires a successful push run for the current
+server checks GitHub every five seconds with a read-only token or every two minutes without one. It requires a successful push run for the current
 main SHA. It downloads that exact archive, extracts only the fixed list in deploy.py, and
 starts a temporary candidate on 127.0.0.1 port 18766. The candidate verifies SQL access,
 builds a usable forecast and answers a local HTTP probe. Only then does the supervisor

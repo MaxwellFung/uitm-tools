@@ -11,7 +11,27 @@ REPO='MaxwellFung/uitm-tools'
 BASE='https://api.github.com/repos/'+REPO
 FILES=('site_server.py','api.py','excel.py','forecast.py','passwords.py',
        'index.html','portal.js','app.css','uitm-logo.png')
-POLL=180
+RUNS='/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1'
+_runs_cache=None
+
+
+def poll_interval():
+    return 5 if (ROOT/'github.token').is_file() else 120
+
+
+def retry_delay(exc):
+    delay=max(60,poll_interval())
+    if isinstance(exc,error.HTTPError):
+        headers=exc.headers or {}
+        if exc.code==401:
+            delay=max(delay,600)
+        retry=headers.get('Retry-After','')
+        if retry.isdigit():
+            delay=max(delay,int(retry))
+        reset=headers.get('X-RateLimit-Reset','')
+        if headers.get('X-RateLimit-Remaining')=='0' and reset.isdigit():
+            delay=max(delay,int(reset)-int(time.time())+2)
+    return delay
 
 class Redirect(request.HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):
@@ -21,21 +41,35 @@ class Redirect(request.HTTPRedirectHandler):
         return request.Request(newurl,headers={'User-Agent':'uitm-releases'})
 
 def github(path,archive=False):
+    global _runs_cache
     headers={'User-Agent':'uitm-releases','Accept':'application/vnd.github+json'}
     token=ROOT/'github.token'
     if token.exists():
         headers['Authorization']='Bearer '+token.read_text('ascii').strip()
+    conditional=path==RUNS and 'Authorization' in headers
+    if conditional and _runs_cache:
+        headers['If-None-Match']=_runs_cache[0]
     req=request.Request(BASE+path,headers=headers)
-    with request.build_opener(Redirect).open(req,timeout=20) as resp:
-        data=resp.read(8_000_001)
+    try:
+        with request.build_opener(Redirect).open(req,timeout=20) as resp:
+            data=resp.read(8_000_001)
+            etag=resp.headers.get('ETag')
+    except error.HTTPError as exc:
+        if exc.code==304 and conditional and _runs_cache:
+            exc.close()
+            return _runs_cache[1]
+        raise
     if len(data)>8_000_000:raise ValueError('Response exceeds size limit')
-    return data if archive else json.loads(data)
+    result=data if archive else json.loads(data)
+    if path==RUNS:
+        _runs_cache=(etag,result) if conditional and etag else None
+    return result
 
 def valid(sha):
     return isinstance(sha,str) and bool(re.fullmatch('[a-f0-9]{40}',sha))
 
 def approved():
-    runs=github('/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1')['workflow_runs']
+    runs=github(RUNS)['workflow_runs']
     if not runs:return None
     run=runs[0]
     sha=run['head_sha']
@@ -158,7 +192,7 @@ def main():
         next_poll=0
         while p.poll() is None:
             if time.monotonic()>=next_poll:
-                next_poll=time.monotonic()+POLL
+                next_poll=time.monotonic()+poll_interval()
                 try:
                     sha=approved()
                     if sha and sha not in (get('active'),get('failed')) and stage(sha):
@@ -172,9 +206,10 @@ def main():
                             if valid(folder.name) and folder.name not in (get('active'),get('previous'),get('failed')):
                                 shutil.rmtree(folder)
                 except Exception as exc:
+                    next_poll=time.monotonic()+retry_delay(exc)
                     logging.warning('Update deferred: %s %s',type(exc).__name__,getattr(exc,'code',''))
                     if p.poll() is not None:p=launch(get('active'))
-            time.sleep(3)
+            time.sleep(max(0.1,min(1,next_poll-time.monotonic())))
     finally:stop(p)
 
 if __name__=='__main__':

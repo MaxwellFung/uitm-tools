@@ -25,7 +25,18 @@ if($Disable){
  if($PrivateRepo){
    $pat=(New-Object System.Net.NetworkCredential('',(Read-Host 'GitHub fine-grained token for this repository only, Actions and Contents read-only' -AsSecureString))).Password.Trim()
    if(!$pat.StartsWith('github_pat_')){throw 'Expected a fine-grained GitHub token.'}
+   $headers=@{Authorization="Bearer $pat";Accept='application/vnd.github+json'}
+   $api='https://api.github.com/repos/MaxwellFung/uitm-tools'
+   try {
+     $runs=Invoke-RestMethod -Uri "$api/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1" -Headers $headers -TimeoutSec 15 -MaximumRedirection 0
+     $branch=Invoke-RestMethod -Uri "$api/branches/main" -Headers $headers -TimeoutSec 15 -MaximumRedirection 0
+     if(!$runs.workflow_runs -or $branch.commit.sha -notmatch '^[0-9a-f]{40}$'){throw 'No release data'}
+   } catch {
+     throw 'GitHub access check failed. Check the token, network and permissions. No task restarted.'
+   } finally { $headers=$null }
    $pat | Set-Content "$root\github.token" -Encoding ASCII
+   $pat=$null
+   Write-Host 'GitHub access verified. Fast checks enabled with the updated supervisor.'
  }
  if(!(Test-Path $backup)){Copy-Item $live $backup}
 }

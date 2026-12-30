@@ -45,3 +45,19 @@ class Deployment(unittest.TestCase):
             with self.assertRaises(RuntimeError):d.switch(old,SHA)
             stop.assert_any_call(new)
         self.assertEqual(d.get('active'),'b'*40)
+
+    def test_fast_checks_and_backoff(self):
+        with patch.object(d,'ROOT',d.STATE), patch.object(d,'_runs_cache',None):
+            self.assertEqual(d.poll_interval(),120)
+            (d.ROOT/'github.token').write_text('test')
+            self.assertEqual(d.poll_interval(),5)
+            resp=io.BytesIO(b'{"workflow_runs":[]}')
+            resp.headers={'ETag':'"test"'}
+            with patch.object(d.request,'build_opener') as opener:
+                unchanged=d.error.HTTPError(d.BASE,304,'Unchanged',{},None)
+                opener.return_value.open.side_effect=[resp,unchanged]
+                self.assertEqual(d.github(d.RUNS),d.github(d.RUNS))
+                sent=opener.return_value.open.call_args.args[0]
+                self.assertEqual(sent.get_header('If-none-match'),'"test"')
+            with d.error.HTTPError(d.BASE,429,'Limit',{'Retry-After':'99'},None) as limited:
+                self.assertEqual(d.retry_delay(limited),99)
