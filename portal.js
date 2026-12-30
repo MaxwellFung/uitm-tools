@@ -423,14 +423,14 @@ function drawCommission(result){
  rules.append(eligibility,
   Object.keys(p.targets).length ?
    paySection('Monthly targets by principal · '+period.slice(0,4),node('p','Targets are combined per person across principals.'),
-    payTable(['Principal',...p.names.slice(0,p.rates.length)],Object.entries(p.targets).map(([k,v])=>[k,...v]))) :
+    payTable(['Principal',...p.names.slice(0,-1)],Object.entries(p.targets).map(([k,v])=>[k,...p.names.slice(0,-1).map((_,i)=>v[i]??null)]))) :
    paySection('Monthly targets · '+period,
     payTable(['Salesperson','Monthly target (RM)'],rows.map(r=>[r.name,r.target??'Target pending']))),
   paySection('Standard rates and sales agent codes',
    node('p','2026 · Below 65% earns 0% (assumed), then 1% from 65%, 2% from 85% and 3% from 100%. The proposed 2027 scale assumes zero below 85% and uses the printed rates.'),
    payTable(['Representative','Agent','2027 ≥85%','2027 ≥100%','LiverScan unit target'],p.names.slice(0,-1).map((name,i)=>
     [name,p.agents[i],...(p.rates[i]||[null,null]).map(v=>v==null?null:amount(v)+'%'),p.units[i]?.toString()])),
-   node('p','No personal payout · '+p.nil.concat(p.inactive||[]).join(', '))),
+   node('p','No personal payout · '+p.nil.join(', '))),
   paySection('Manager override and tender',
    node('p',p.names.at(-1)+' · '+p.agents.at(-1)+' · Group sales determine the override. The same collections can pay a rep and a manager. The standard collections summary counts reps only.'),
    node('p','2026 · 0.20% below 80%, 0.50% from 80%, 1% from 100%. 2027 · Zero below 80%, unresolved from 80% to below 85%, 0.42% from 85%, 0.84% from 100%.'),

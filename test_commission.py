@@ -77,14 +77,20 @@ class CommissionTests(TestCase):
         self.assertEqual(result['rows'][0]['total'],2)
         self.assertEqual(result['pools'][0][-1],20)
 
-    def test_inactive_agent_no_personal_payment(self):
+    def test_legacy_roster_reps_earn_and_keep_manager_override(self):
         self.p['inactive']=['Former']
         lines=[dict(self.line,agent='Former'),dict(self.line,agent='Former',line=2,item='REAGENT-T',tests=100)]
-        adj=dict(period='2026-12',agent='Former',amount=40)
+        adj=dict(period='2026-12',agent='Former',invoice='IV',reason='Correction',amount=40)
         result=report(self.p,lines,'2026-12',[adj])
         self.assertEqual(result['notes'],[])
-        self.assertEqual([r['agent'] for r in result['rows']],['A','M'])
-        self.assertEqual([r['total'] for r in result['rows']],[0,num('8.50')])
+        self.assertEqual([r['agent'] for r in result['rows']],['A','Former','M'])
+        self.assertEqual([r['total'] for r in result['rows']],[0,55,num('8.50')])
+        self.assertNotIn('inactive',result['policy'])
+        self.assertIsNone(result['rows'][1]['target'])
+        self.p['monthly_targets']={'2026-12':{'Former':100,'M':100}}
+        self.assertEqual(report(self.p,lines,'2026-12')['rows'][1]['total'],18)
+        self.p['inactive']=['Former','A']
+        self.assertEqual(len(report(self.p,lines,'2026-12')['rows']),3)
 
 class LiveCommissionTests(TestCase):
     def test_live_receipts(self):

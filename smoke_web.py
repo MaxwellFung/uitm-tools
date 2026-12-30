@@ -146,14 +146,14 @@ with sync_playwright() as p:
  page.click('[href="#commission"]')
  expect(page.locator('#title')).to_have_text('Commission')
  expect(page.locator('#commission')).to_be_visible()
- expect(page.locator('.pay-main tbody tr')).to_have_count(7)
+ expect(page.locator('.pay-main tbody tr')).to_have_count(9)
  expect(page.locator('.pay-banner')).to_contain_text('Sample transactions')
  assert page.locator('.pay-main th').all_text_contents()[:5]==['Sales rep','Sales / target (RM)','Achieved','Commission rate','Total RM']
- expect(page.locator('.pay-main tbody td:nth-child(4)')).to_have_text(['3%','2%','3%','1%','3%','3%','1%'])
+ expect(page.locator('.pay-main tbody td:nth-child(4)')).to_have_text(['3%','2%','3%','1%','3%','3%','—','—','1%'])
  cells=page.locator('.pay-main tbody tr').first.locator('td')
  actual,target=[float(v.replace(',','')) for v in cells.nth(1).inner_text().split(' / ')]
  assert cells.nth(2).inner_text().strip()==f'{actual/target*100:.2f}'.rstrip('0').rstrip('.')+'%'
- expect(page.locator('.pay-metrics')).to_contain_text('0 of 7')
+ expect(page.locator('.pay-metrics')).to_contain_text('2 of 9')
  page.locator('#commission').evaluate('(el)=>el.scrollTop=75')
  def position():
   return page.evaluate("() => [document.querySelector('#commission').scrollTop,document.querySelector('.pay-main').scrollLeft,document.querySelector('.pay-main button').getBoundingClientRect().top]")
@@ -176,7 +176,7 @@ with sync_playwright() as p:
  expect(eligibility).to_have_js_property('open',True)
  page.select_option('#pay-month','2026-11')
  expect(eligibility).to_have_js_property('open',False)
- expect(page.locator('.pay-main tbody tr')).to_have_count(7)
+ expect(page.locator('.pay-main tbody tr')).to_have_count(9)
  with page.expect_download() as download:page.click('#pay-export')
  workbook=ZipFile(download.value.path()).read('xl/worksheets/sheet1.xml').decode()
  assert '2026-11' in workbook and 'Sample transactions' in workbook

@@ -76,11 +76,23 @@ def month_targets(policy,day):
     return table,totals+[None]*(count-len(totals))+[schedule.get('group_target')]
 
 
+def roster_policy(policy):
+    """Restore reps stored separately by older policies without shifting rate columns."""
+    policy=dict(policy)
+    agents=list(policy['agents'])
+    names=list(policy['names'])
+    for code in policy.pop('inactive',[]):
+        if code not in agents:
+            agents.insert(-1,code)
+            names.insert(-1,code.rsplit(' ',1)[0].title() if code.split()[-1].isdigit() else code.title())
+    return dict(policy,agents=agents,names=names)
+
+
 def report(policy, lines, period, adjustments=()):
+    policy=roster_policy(policy)
     first = date.fromisoformat(period+'-01')
     end = first.replace(day=monthrange(first.year,first.month)[1])
     names, agents = policy['names'], policy['agents']
-    inactive = set(policy.get('inactive', []))
     manager = len(names)-1
     table,targets=month_targets(policy,first)
     invoice_targets={first:targets}
@@ -106,10 +118,10 @@ def report(policy, lines, period, adjustments=()):
         kind = classify(line,policy)
         if kind == 'NIL':
             continue
-        if kind != 'Tender' and line['agent'] not in agents and line['agent'] not in inactive:
+        if kind != 'Tender' and line['agent'] not in agents:
             notes.add('Unmapped sales agent · '+line['agent'])
             continue
-        rep = agents.index(line['agent']) if kind != 'Tender' and line['agent'] not in inactive else None
+        rep = agents.index(line['agent']) if kind != 'Tender' else None
         if rep == manager:
             rep = None
         override = kind == 'Standard' and not (d.year >= 2027 and line['customer'] in policy['excluded'])
@@ -224,7 +236,7 @@ def report(policy, lines, period, adjustments=()):
                 row['details'].append([line['invoice'],d.isoformat(),line['customer'],line['item'],part,
                                        gp,day,value,calc,state,payout])
     for adj in adjustments:
-        if adj['period']==period and adj['agent'] not in inactive:
+        if adj['period']==period:
             row=rows[agents.index(adj['agent'])]
             value=cash(adj['amount'])
             row['adjustment']+=value
@@ -243,7 +255,7 @@ def report(policy, lines, period, adjustments=()):
         elif actual<target:
             award = 0
         pools.append([name,target,actual,full_pool,award])
-    return dict(period=period,rows=[r for r in rows if r['agent'] not in inactive],notes=sorted(notes),pools=pools,policy=display_policy,
+    return dict(period=period,rows=rows,notes=sorted(notes),pools=pools,policy=display_policy,
                 head=HEAD,detailHead=DETAIL,units=UNITS)
 
 
