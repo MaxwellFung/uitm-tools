@@ -2,6 +2,19 @@
 
 Live restock forecasts for the UITM Windows installation. The server uses the existing AutoCount invoice runtime and read-only SQL reporting views. Caddy handles HTTPS.
 
+## Local preview
+
+Run `./preview.command` on macOS, then open http://127.0.0.1:8766 and enter `demo`.
+The preview uses sample products and a one-second delay to show the loading state.
+It runs on this Mac only and needs no Windows or SQL connection. Refresh for HTML, CSS
+and JavaScript edits. Press Control+C to stop. Requires Python 3 with FastAPI and Uvicorn.
+
+### Planning tabs
+
+Nina Stock Planning retains the four-month forecast. Chee San Stock Planning is enabled in the local preview by registering the planning API with a sample snapshot. Select a product to inspect historical sales and monthly calculations. Monthly recommendations are read-only and update automatically with lookback and buffer. The exported six-month quantity is the sum of the visible monthly receipts.
+
+The Windows app keeps the second tab hidden until a verified read-only snapshot provider is registered. Before releasing it, follow STOCK_PLANNING_PLAN.md and include planning.py in the installed deployment supervisor’s allowlist. Never register the preview fixture on the server.
+
 ## Continuous delivery
 
 Run Bootstrap.ps1 once as Administrator from this checkout on DB-SERVER to enable deployment.

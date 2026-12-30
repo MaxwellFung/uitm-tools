@@ -1,6 +1,7 @@
 from datetime import date
 import unittest
-from forecast import month,project
+from forecast import month,project,calculate
+from datetime import datetime
 
 class ForecastTests(unittest.TestCase):
     def setUp(self):
@@ -11,8 +12,20 @@ class ForecastTests(unittest.TestCase):
         self.assertEqual(result['purchases'],[0,80,150,150])
         self.assertEqual(result['months'][0],'2027-01-01')
     def test_unverified(self):
-        for balance, issues in [(None,[]),(10,['Unmapped UOM'])]:
-            self.assertIsNone(project(balance,self.history,self.day,3,issues=issues)['total'])
+        self.assertIsNone(project(10,self.history,self.day,3,issues=['Unmapped UOM'])['total'])
+        self.assertEqual(project(None,self.history,self.day,3)['purchases'],[150]*4)
+
+    def test_sales_without_stock(self):
+        sales=[('A','Item','PCS',month(self.day,-1),'PCS',7,1,1,0,0)]
+        def row(stock):
+            return calculate(stock,sales,datetime(2026,12,29),self.day,1)['rows'][0]
+        for missing in ([],[('A','Item','PCS','WH11','PCS',None,1,1)]):
+            self.assertEqual(row(missing)[3:],[7,0,0,0,0,7,7,7,7,28,''])
+        invalid=row([('A','Item','PCS','WH11','PACK',2,None,1)])
+        self.assertEqual(invalid[3],7)
+        self.assertIsNone(invalid[4])
+        self.assertIsNone(invalid[-2])
+        self.assertIn('conversion rate',invalid[-1])
     def test_zero_month(self):
         self.assertEqual(project(0,{month(self.day,-1):10},self.day,3)['demand'],4)
     def test_deficit(self):

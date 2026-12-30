@@ -107,6 +107,8 @@ def forecast(lookback:int=Query(3,ge=1,le=12),fmt:str=Query('json',pattern='^(js
     if fmt=='json':
         data['issues']={r[0]:r[-1] for r in data['rows'] if r[-1]}
         data['rows']=[r[:-1] for r in data['rows']]
+        data['source']='Sample data' if getattr(api,'preview',False) else 'AutoCount'
+        data['planning_enabled']=getattr(app.state,'planning_enabled',False)
         return data
     rows=[r[:-1] for r in data['rows'] if search.strip().lower() in ' '.join(r[:2]).lower() and (not review or r[-1])]
     if fmt=='xlsx':

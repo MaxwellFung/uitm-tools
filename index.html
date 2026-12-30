@@ -1,19 +1,69 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UITM · Stock forecast</title><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/portal.js"></script></head>
+<title>UITM · Stock planning</title><link rel="stylesheet" href="/assets/app.css"><script defer src="/assets/portal.js"></script></head>
 <body><main>
-<form id="login"><img src="/assets/uitm-logo.png" width="144" alt="UITM"><h1>Stock forecast</h1>
+<form id="login"><img src="/assets/uitm-logo.png" width="144" alt="UITM"><h1>Stock planning</h1>
 <label for="key">Website password</label><input id="key" type="password" required autocomplete="off" placeholder="Enter your password">
-<button class="primary">Sign in</button><div id="error" role="alert"></div></form>
-<section id="board" hidden>
-<header><img src="/assets/uitm-logo.png" alt="UITM" width="102"><h1>Stock forecast</h1>
+<button class="primary"><span id="login-status" aria-live="polite">Sign in</span></button><div id="error" role="alert"></div></form>
+<section id="board" class="layout" hidden>
+<aside class="sidebar" id="sidebar" aria-label="UITM workspace">
+  <img class="brand-logo" src="/assets/uitm-logo.png" alt="United Italian Trading (M) Sdn Bhd (UITM)" width="142">
+  <nav class="mode-switcher" aria-label="Tools">
+    <a class="mode-button" href="#forecast" aria-current="page">
+      <span class="mode-icon mode-icon-stock_forecast" aria-hidden="true"></span>Nina Stock Planning
+    </a>
+    <a class="mode-button" href="#planning" hidden><span class="mode-icon mode-icon-plan" aria-hidden="true"></span>Chee San Stock Planning</a>
+  </nav>
+  <section class="source-section" aria-labelledby="source-title">
+    <h2 id="source-title">Data source</h2>
+    <details class="source-file">
+      <summary><span class="source-icon" aria-hidden="true"></span><span id="source-name">AutoCount</span></summary>
+      <dl class="source-details">
+        <div><dt>Warehouse</dt><dd>WH11</dd></div>
+        <div><dt>Latest invoice</dt><dd id="source-date"></dd></div>
+        <div><dt>Products</dt><dd id="source-products"></dd></div>
+      </dl>
+    </details>
+  </section>
+</aside>
+<header class="workspace-header">
+<button class="navigation-toggle" id="navigation-toggle" aria-controls="sidebar" aria-label="Toggle navigation"><span aria-hidden="true"></span></button>
+<h1 id="title">Nina Stock Planning</h1>
 <span id="stamp"></span><button id="refresh">Refresh</button><button id="logout">Sign out</button></header>
-<section class="stock-dashboard">
+<section class="stock-dashboard" id="forecast" tabindex="-1">
 <div class="stock-heading"><div><h2>Restock recommendations</h2><div id="period"></div></div>
 <label class="stock-lookback-control">Lookback <input type="number" min="1" max="12" id="months" value="3"> months</label></div>
 <div class="stock-toolbar"><label class="stock-search"><input type="search" id="search" maxlength="120" aria-label="Search products" placeholder="Search catalogue or product…"></label>
 <label><input type="checkbox" id="review"> Needs review</label><span id="count" class="stock-count" role="status"></span>
 <button data-format="csv">Export CSV</button><button data-format="xlsx">Export Excel</button></div>
 <div class="stock-table-region"><table class="stock-table"><thead><tr class="stock-columns" id="head"></tr></thead><tbody id="rows"></tbody></table></div>
-<footer><div role="alert" id="notice"></div>Only WH11 offsets demand. COSG, LOAN and HQ are shown separately. Purchases use rounded-up demand from completed months in the product’s base unit. A dash means review is required.</footer>
+<footer><div role="alert" id="notice"></div>Only WH11 offsets demand. COSG, LOAN and HQ are shown separately. Purchases use rounded-up demand from completed months in the product’s base unit. Missing warehouse balances count as zero. Hover over a dash to see why a value is unavailable.</footer>
+</section>
+<section id="planning" class="stock-dashboard" tabindex="-1" hidden>
+  <div class="stock-heading">
+    <div><h2>Six-month purchase plan</h2><div id="plan-period"></div></div>
+    <div class="plan-controls">
+      <label>Supplier<select id="supplier"><option value="">All suppliers</option></select></label>
+      <label>Lookback<select id="history"></select></label>
+      <label>Buffer<select id="buffer"><option value="1.5">1.5 months</option><option value="2" selected>2 months</option></select></label>
+    </div>
+  </div>
+  <div class="stock-toolbar">
+    <label class="stock-search"><input id="plan-search" type="search" maxlength="120" placeholder="Search code or product…" aria-label="Search purchase plan"></label>
+    <span id="plan-count" class="stock-count" role="status"></span>
+    <button id="plan-export" class="primary" disabled>Export Excel</button>
+  </div>
+  <div class="stock-table-region">
+    <table class="plan-table" aria-label="Required receipts"><thead id="plan-head"></thead><tbody id="plan-body"></tbody></table>
+    <div id="plan-empty" role="status"></div>
+  </div>
+  <footer>
+    <div id="plan-error" role="alert"></div>
+    <strong id="plan-source"></strong> Purchases update automatically with lookback and buffer. Select a product for the monthly calculations.
+    <details><summary>How purchases are calculated</summary>
+    Missing warehouse balances count as zero. A dash means a value is unavailable or coverage is undefined because demand is zero. Balance includes all incoming units less pending orders. Monthly purchases use only dated receipts.
+    Overdue orders are added once. Future demand is the greater of average sales and orders due.
+    Each suggestion restores the selected buffer after demand, rounded up to the purchase increment.
+    The six-month total excludes existing orders. No orders are placed.</details>
+  </footer>
 </section></section></main></body></html>
