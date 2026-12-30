@@ -20,6 +20,7 @@ document.addEventListener('keydown',e=>{
  }
 });
 function signout(){
+ payPeriod='';
  resetPlanning();
  navigation(!compact.matches);
  $('sidebar').querySelector('details').open=false;
@@ -77,7 +78,7 @@ async function request(format='json'){
  tabs[1].hidden=!data.planning_enabled;
  $('login').hidden=true;$('board').hidden=false;
  $('stamp').textContent='Updated '+data.asof.replace('T',' ')+' · Server time';
- if($('planning').hidden)showSource(data);
+ if(!$('forecast').hidden)showSource(data);
 
  $('period').textContent='Billed demand · '+data.period+' · Latest invoice '+data.last_invoice;
  $('notice').textContent=data.missing.length?'Missing sales months: '+data.missing.join(', '):'';
@@ -117,7 +118,7 @@ $('months').onchange=()=>request();
 $('search').oninput=render;$('review').onchange=render;
 document.querySelectorAll('[data-format]').forEach(b=>b.onclick=()=>request(b.dataset.format));
 setInterval(()=>{
- if(!key||document.hidden||$('board').hidden)return;
+ if(!key||document.hidden||$('board').hidden||!$('commission').hidden)return;
  if($('planning').hidden)request();else loadPlan();
 },300000);
 window.addEventListener('pagehide',signout);
@@ -138,13 +139,16 @@ function showSource(snapshot){
 function selectTab(tab){
  const planning=tab.hash==='#planning';
  for(const link of tabs){
+  $(link.hash.slice(1)).hidden=link!==tab;
   if(link===tab)link.setAttribute('aria-current','page');
   else link.removeAttribute('aria-current');
  }
  $('title').textContent=tab.textContent.trim();
- $('forecast').hidden=planning;
- $('planning').hidden=!planning;
- $('stamp').hidden=planning;
+ $('stamp').hidden=$('forecast').hidden;
+ $('refresh').hidden=!$('commission').hidden;
+ document.querySelector('.source-section').hidden=!$('commission').hidden;
+ if(!$('commission').hidden){loadCommission();return}
+ clearCommission();
  if(planning){
   loadPlan();
  }else if(data)showSource(data);
@@ -277,3 +281,167 @@ function refreshPlan(){
 $('plan-export').onclick=()=>loadPlan(true);
 for(const id of ['history','buffer'])$(id).onchange=()=>loadPlan();
 $('plan-search').oninput=()=>loadPlan();
+
+// Commission data lives only while the tab is active.
+let paySeq=0, payPassword='', payPeriod='';
+const payMonth=$('pay-month'), payContent=$('pay-content'), payExport=$('pay-export');
+function clearCommission(){
+ paySeq++;payPassword='';$('pay-password').value='';$('pay-unlock').hidden=true;
+ payMonth.replaceChildren();payContent.replaceChildren();$('pay-status').textContent='';
+ payMonth.disabled=payExport.disabled=true;
+}
+payMonth.onchange=()=>{payPeriod=payMonth.value;loadCommission()};
+payExport.onclick=()=>loadCommission(true);
+$('pay-unlock').onsubmit=e=>{
+ e.preventDefault();payPassword=$('pay-password').value;$('pay-password').value='';loadCommission();
+};
+async function loadCommission(exporting=false){
+ const id=++paySeq;
+ const status=$('pay-status');
+ payExport.disabled=payMonth.disabled=true;
+ $('pay-unlock').hidden=true;
+ if(!exporting)payContent.replaceChildren();
+ status.textContent=exporting?'Preparing workbook…':'Loading commissions…';
+ try{
+  const response=await fetch('/api/commission?'+new URLSearchParams({period:payPeriod,export:exporting}),
+   {method:'POST',cache:'no-store',redirect:'error',headers:{Authorization:'Bearer '+key,'X-Commission-Password':payPassword}});
+  if(id!==paySeq)return;
+  if(response.status===401){signout();$('error').textContent='Session expired. Sign in again.';return}
+  if(!response.ok){
+   const err=await response.json();
+   if(id!==paySeq)return;
+   if([403,429].includes(response.status)){
+    payPassword='';payContent.replaceChildren();$('pay-unlock').hidden=false;$('pay-password').focus();
+   }
+   status.textContent=typeof err.detail==='string'?err.detail:'Check commission settings.';
+   return;
+  }
+  if(exporting){
+   const blob=await response.blob();if(id!==paySeq)return;
+   const a=node('a');a.href=URL.createObjectURL(blob);
+   a.download='UITM-commission-'+payPeriod+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+   status.textContent='';return;
+  }
+  const result=await response.json();if(id!==paySeq)return;
+  payPeriod=result.period;
+  payMonth.replaceChildren(...result.months.map(m=>new Option(
+    new Date(m+'-01T00:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'}),m)));
+  payMonth.value=payPeriod;status.textContent='';
+  drawCommission(result);
+ }catch(e){
+  if(id===paySeq)status.textContent='Unable to load commissions. Reopen this tab to retry.';
+ }finally{
+  if(id===paySeq){payMonth.disabled=!payMonth.length;payExport.disabled=!payContent.children.length}
+ }
+}
+function payTable(head,rows){
+ const wrap=node('div'), table=node('table'), header=table.createTHead().insertRow(), body=table.createTBody();
+ wrap.className='pay-scroll';wrap.tabIndex=0;
+ for(const h of head){const th=node('th',h);th.scope='col';header.append(th)}
+ for(const values of rows){
+  const tr=body.insertRow();
+  for(const v of values){
+   const td=tr.insertCell();
+   if(v instanceof Node)td.append(v);
+   else td.textContent=typeof v==='number'?amount(v):v==null||v===''?'—':v;
+  }
+ }
+ wrap.append(table);return wrap;
+}
+function paySection(title,...contents){
+ const details=node('details');details.append(node('summary',title),...contents);return details;
+}
+function drawCommission(result){
+ const {policy:p,rows,period}=result;
+ const sum=k=>rows.reduce((s,r)=>s+r[k],0);
+ const review=rows.filter(r=>r.issues.length).length;
+ const banner=node('p',result.demo?'Sample transactions · For testing only. No live receipts or payroll data.':
+  'Imported ledger · Provisional calculations. Verify review items before payment.');
+ banner.className='pay-banner';
+ const metrics=node('div');metrics.className='pay-metrics';
+ for(const [label,value] of [['Calculated commission','RM '+amount(sum('total'))],
+    ['Standard collections','RM '+amount(sum('base')-rows.at(-1).base)],
+    ['Pending commission','RM '+amount(sum('pending'))],['Needs review',review+' of '+rows.length]]){
+  const box=node('div');box.append(node('span',label),node('strong',value));metrics.append(box);
+ }
+ payContent.append(banner,metrics);
+ for(const note of result.notes)payContent.append(node('p',note));
+ const detail=node('div');detail.className='pay-detail';detail.hidden=true;
+ const buttons=[];
+ // Keep the export's sales and target numeric. Combine them only in the dashboard.
+ const headings=['Sales rep','Sales / target (RM)','Achieved','Commission rate',...result.head.slice(1,8),...result.head.slice(12)];
+ const table=payTable(headings,rows.map(r=>{
+  const btn=node('button',r.name);buttons.push(btn);btn.setAttribute('aria-expanded','false');
+  btn.onclick=()=>{
+   const open=btn.getAttribute('aria-expanded')==='false';
+   buttons.forEach(b=>b.setAttribute('aria-expanded','false'));
+   btn.setAttribute('aria-expanded',String(open));detail.hidden=!open;
+   if(!open)return;
+   const close=node('button','Close');close.onclick=()=>{btn.click();btn.focus({preventScroll:true})};
+   const heading=node('div');heading.className='pay-bar';
+   heading.append(node('h3',r.name+' · '+r.agent),close);
+   const parts=Object.entries({...r.parts,Adjustment:r.adjustment}).filter(([,v])=>v)
+    .map(([k,v])=>k+' '+amount(v)).join(' + ');
+   detail.replaceChildren(heading,node('strong',(parts||'No calculated payments')+' = RM '+amount(r.total)));
+   const explain=r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+display(r.rate)+'% earned this month';
+   detail.append(node('p',explain+'. Each receipt uses its own invoice month’s rate.'));
+   if(r.issues.length)detail.append(node('p','Review · '+r.issues.join(' · ')));
+   if(r.details.length){
+    const select=node('select');select.setAttribute('aria-label','Filter invoice details');
+    for(const s of ['All entries',...new Set(r.details.map(d=>d[9]))])select.add(new Option(s,s));
+    const entries=node('div');
+    select.onchange=()=>entries.replaceChildren(payTable(result.detailHead,
+      r.details.filter(d=>!select.selectedIndex||d[9]===select.value)));
+    select.onchange();detail.append(select,entries);
+   }
+  };
+  const sales=node('span',amount(r.sales)+' / ');
+  sales.append(node('strong',r.target?amount(r.target):'No target'));
+  const achieved=node('span',r.pct==null?'—':display(r.pct)+'%');
+  if(r.pct!=null){
+   const progress=node('progress');
+   progress.max=100;progress.value=Math.min(100,Math.max(0,r.pct));
+   progress.setAttribute('aria-hidden','true');
+   achieved.className=r.pct>=100?'pay-achieved met':'pay-achieved';
+   achieved.prepend(progress);
+  }
+  const total=r.issues.length?(r.total?amount(r.total)+' *':'Review'):r.total;
+  const rate=r.rate==null?'—':display(r.rate)+'%';
+  return [btn,sales,achieved,rate,total,...r.values.slice(2,8).map(v=>v||'—'),...r.values.slice(12)];
+ }));
+ table.classList.add('pay-main');
+ table.firstChild.setAttribute('aria-label','Commission by salesperson');
+ payContent.append(node('p','Select a name to inspect receipts. Totals include calculated amounts only. Review or * indicates incomplete data.'),table,detail);
+ const rules=node('div');rules.className='pay-rules';
+ const annual=paySection('Annual incentives · excluded from monthly totals',
+  node('p','Year-to-date ordinary sales by principal. A pool is shown when the threshold is reached. The proposed 2027 split gives 50% to the leader and divides the remainder among other contributors by sales.'),
+  payTable(['Principal','Target','Sales YTD','Full pool','Indicative pool'],result.pools),
+  node('p',period.startsWith('2027')?'Separate LiverScan proposal · 15 machines / RM 3 million. RM 30,000 pool, 10% to the leader and 90% shared by contribution including the leader. Tender target RM 4,116,000 with no pool.':
+  '2026 pools have 80% and 100% thresholds. Tender target RM 2,280,000 with no pool.'),
+  payTable(['Principal','2026 pool at 80%','2026 pool at 100%','2027 proposed pool'],p.annual.map(a=>[a[0],a[2],a[3],a[5]])));
+ payContent.append(annual,node('h3','Assumptions & parameters'),rules);
+ const eligibility=paySection('Payment eligibility and timing',
+  node('p','Documented · Customer payment within six calendar months, including the last day. Gross profit must be at least 15% per product.'),
+  node('p','Assumed · Invoice-month sales set the rate, even for later collections. Unpaid and low-margin ordinary sales count toward target. Sales are net of discounts and tax in RM. GP uses historical line cost.'),
+  node('p','Partial collections earn a proportional share, rounded cumulatively to sen. Pending is the unpaid potential at month end. Excluded base shows late, expired or low-margin amounts considered this month. Credits require a signed adjustment.'));
+ eligibility.open=true;
+ rules.append(eligibility,
+  paySection('Monthly targets by principal',node('p','Assumed · Targets are combined per person across principals. Both portfolios count together for the representative with two targets. The preview uses their combined team total as the group target.'),
+   payTable(['Principal',...p.names.slice(0,p.rates.length)],Object.entries(p.targets).map(([k,v])=>[k,...v]))),
+  paySection('Standard rates and sales agent codes',
+   node('p','2026 · Below 65% earns 0% (assumed), then 1% from 65%, 2% from 85% and 3% from 100%. The proposed 2027 scale assumes zero below 85% and uses the printed rates.'),
+   payTable(['Representative','Agent','2027 ≥85%','2027 ≥100%','LiverScan unit target'],p.names.slice(0,-1).map((name,i)=>
+    [name,p.agents[i],...(p.rates[i]||[null,null]).map(v=>v==null?null:amount(v)+'%'),p.units[i]?.toString()])),
+   node('p','No personal payout · '+p.nil.concat(p.inactive||[]).join(', '))),
+  paySection('Manager override and tender',
+   node('p',p.names.at(-1)+' · '+p.agents.at(-1)+' · Group sales determine the override. The same collections can pay a rep and a manager. The standard collections summary counts reps only.'),
+   node('p','2026 · 0.20% below 80%, 0.50% from 80%, 1% from 100%. 2027 · Zero below 80%, unresolved from 80% to below 85%, 0.42% from 85%, 0.84% from 100%.'),
+   node('p','Tender · 0.5% on TENDER 999 receipts for '+p.excluded[0]+' in 2026 and '+p.excluded.join(' and ')+' in 2027. Assumed override exclusion applies only to tender in 2026 and both customers in 2027.')),
+  paySection('Reagent and LiverScan',
+   node('p','REAGENT-T · RM 0.15 per test for the rep and RM 0.075 for the manager. Test counts require verified conversion. Special sales are excluded from ordinary targets and commissions.'),
+   node('p','LS 001, LS 002, LS 002-L · 1% for the manager on sales. Rep rental rate 2%. Unit bonuses assume invoice order within each calendar year and full payment, with no minimum unit gate.'),
+   payTable(['Unit','Bonus RM'],result.units.map((v,j)=>[String(j+1),v]))),
+  paySection('Policy decisions still open',
+   node('p','Confirm group target, 2027 effective date and manager gap, 2026 customer exclusion, and whether principal targets apply separately.'),
+   node('p','Confirm credit reversals, eligibility of special sales, rental classification, test conversions, annual leader assignments, annual incentive approval, unit reset and bonuses after unit six. Unpriced lines are held for review.')));
+}

@@ -51,3 +51,26 @@ CREATE VIEW dbo.UITMPlanMap1 AS
 SELECT PurchaseCode,SalesCode FROM (VALUES
 -- PRIVATE_PAIRS
 ) AS pairs(PurchaseCode,SalesCode)
+GO
+CREATE VIEW dbo.UITMPlanDemand1 AS
+WITH movements AS (
+ SELECT h.DocDate,h.Cancelled,d.ItemCode,d.UOM,d.Rate,d.Qty,d.SmallestQty
+ FROM dbo.IV h JOIN dbo.IVDTL d ON h.DocKey=d.DocKey
+ UNION ALL
+ SELECT h.DocDate,h.Cancelled,d.ItemCode,d.UOM,d.Rate,-ABS(d.Qty),-ABS(d.SmallestQty)
+ FROM dbo.CN h JOIN dbo.CNDTL d ON h.DocKey=d.DocKey
+), lines AS (
+ SELECT ItemCode,UOM,Rate,Qty,SmallestQty,DATEADD(month,DATEDIFF(month,0,DocDate),0) AS PeriodStart,
+ UPPER(LTRIM(RTRIM(CONVERT(nvarchar(16),Cancelled)))) AS cancelledFlag
+ FROM movements
+ WHERE DocDate>=DATEADD(month,DATEDIFF(month,0,GETDATE())-12,0)
+ AND DocDate<DATEADD(month,DATEDIFF(month,0,GETDATE()),0)
+ AND NULLIF(LTRIM(RTRIM(ItemCode)),'') IS NOT NULL
+)
+SELECT l.ItemCode,p.label,p.BaseUOM AS base,l.PeriodStart,l.UOM,SUM(l.Qty) AS units,
+ l.Rate AS factor,p.BaseRate,
+ MAX(CASE WHEN l.cancelledFlag IN ('F','FALSE','0','N','NO') THEN 0 ELSE 1 END) AS Unclear,
+ MAX(CASE WHEN l.Qty IS NULL OR ABS(l.SmallestQty-l.Qty*l.Rate)>0.0001 THEN 1 ELSE 0 END) AS mismatch
+FROM lines l LEFT JOIN dbo.UITMPlanProducts1 p ON p.ItemCode=l.ItemCode
+WHERE COALESCE(l.cancelledFlag,'') NOT IN ('T','TRUE','1','Y','YES')
+GROUP BY l.ItemCode,p.label,p.BaseUOM,l.PeriodStart,l.UOM,l.Rate,p.BaseRate

@@ -4,6 +4,7 @@ from playwright.sync_api import sync_playwright, expect
 from preview import build_preview
 
 s = build_preview('fake')
+s.commission_month=lambda: '2026-12'
 server=s.api.uvicorn.Server(s.api.uvicorn.Config(s.app,host='127.0.0.1',port=18769,log_level='error'))
 threading.Thread(target=server.run,daemon=True).start()
 for i in range(100):
@@ -16,9 +17,30 @@ with sync_playwright() as p:
  page.on('pageerror',lambda e:print(e))
  page.goto('http://127.0.0.1:18769/')
  assert page.request.get('http://127.0.0.1:18769/api/forecast').status==401
+ commission_url='http://127.0.0.1:18769/api/commission'
+ assert page.request.post(commission_url).status==401
  auth=page.request.post('http://127.0.0.1:18769/api/login',headers={'X-Website-Password':'fake'})
  headers={'Authorization':'Bearer '+auth.json()['token']}
  assert page.request.get('http://127.0.0.1:18769/api/forecast',headers=headers).status==200
+ from tempfile import TemporaryDirectory
+ from pathlib import Path
+ from unittest.mock import patch
+ import json
+ with TemporaryDirectory() as tmp, patch.object(s.api,'preview',False), patch.object(s,'commission_dir',Path(tmp)):
+  assert page.request.post(commission_url,headers=headers).status==503
+  (Path(tmp)/'commission.auth').write_text(s.verifier('test-secret'))
+  assert page.request.post(commission_url,headers=headers).status==403
+  policy,ledger=s.commission_preview()
+  for name,payload in [('policy',policy),('ledger',ledger)]:
+   (Path(tmp)/('commission-'+name+'.json')).write_text(json.dumps(payload))
+  loaded=page.request.post(commission_url,headers={**headers,'X-Commission-Password':'test-secret'})
+  assert loaded.status==200 and loaded.json()['demo'] is False
+  assert loaded.json()['period']=='2026-12'
+  assert loaded.json()['months'][-1]=='2026-12'
+ for export in ('true','false'):
+  assert page.request.post(commission_url+'?period=2027-01&export='+export,headers=headers).status==422
+ with patch.object(s,'commission_month',return_value='2027-01'):
+  assert page.request.post(commission_url,headers=headers).json()['period']=='2027-01'
  assert page.request.post('http://127.0.0.1:18769/api/logout',headers=headers).status==204
  assert page.request.get('http://127.0.0.1:18769/api/forecast',headers=headers).status==401
  page.fill('#key','bad');page.click('#login .primary');page.wait_for_selector('#error:not(:empty)')
@@ -91,8 +113,39 @@ with sync_playwright() as p:
  with page.expect_download() as d:page.click('#plan-export')
  output=ZipFile(d.value.path()).read('xl/worksheets/sheet1.xml').decode()
  assert '1500' in output and 'Manual months' not in output and 'Jan 2027' in output and 'LAB-102' not in output
+ assert page.locator('.mode-button').nth(2).inner_text()=='Commission'
+ page.click('[href="#commission"]')
+ expect(page.locator('#title')).to_have_text('Commission')
+ expect(page.locator('#commission')).to_be_visible()
+ expect(page.locator('.pay-main tbody tr')).to_have_count(7)
+ expect(page.locator('.pay-banner')).to_contain_text('Sample transactions')
+ assert page.locator('.pay-main th').all_text_contents()[:5]==['Sales rep','Sales / target (RM)','Achieved','Commission rate','Total RM']
+ expect(page.locator('.pay-main tbody td:nth-child(4)')).to_have_text(['3%','2%','3%','1%','3%','3%','1%'])
+ cells=page.locator('.pay-main tbody tr').first.locator('td')
+ actual,target=[float(v.replace(',','')) for v in cells.nth(1).inner_text().split(' / ')]
+ assert cells.nth(2).inner_text().strip()==f'{actual/target*100:.2f}'.rstrip('0').rstrip('.')+'%'
+ expect(page.locator('.pay-metrics')).to_contain_text('0 of 7')
+ page.locator('#commission').evaluate('(el)=>el.scrollTop=75')
+ def position():
+  return page.evaluate("() => [document.querySelector('#commission').scrollTop,document.querySelector('.pay-main').scrollLeft,document.querySelector('.pay-main button').getBoundingClientRect().top]")
+ initial=position()
+ for i in (0,1,1,0):
+  page.locator('.pay-main button').nth(i).click()
+  assert position()==initial
+ expect(page.locator('.pay-detail')).to_contain_text('DEMO-')
+ expect(page.locator('#pay-month')).to_have_value('2026-12')
+ expect(page.locator('#pay-month option')).to_have_count(12)
+ page.select_option('#pay-month','2026-11')
+ expect(page.locator('.pay-main tbody tr')).to_have_count(7)
+ with page.expect_download() as download:page.click('#pay-export')
+ workbook=ZipFile(download.value.path()).read('xl/worksheets/sheet1.xml').decode()
+ assert '2026-11' in workbook and 'Sample transactions' in workbook
+ page.locator('.pay-rules summary').last.click()
+ expect(page.locator('.pay-rules details').last).to_have_attribute('open','')
+ assert not page.locator('#planning:visible,#forecast:visible,#refresh:visible,.source-section:visible,#stamp:visible').count()
  page.click('[href="#forecast"]')
  expect(page.locator('#title')).to_have_text('Nina Stock Planning')
+ assert not page.locator('#pay-content tr').count()
  assert page.is_checked('#review')
  page.click('[href="#planning"]')
  expect(receipts).to_have_text(['30','18','18','18','18','18'])
@@ -101,6 +154,10 @@ with sync_playwright() as p:
  page.click('#navigation-toggle')
  assert page.locator('#sidebar').is_visible()
  assert page.evaluate('document.body.scrollWidth<=innerWidth')
+ page.click('[href="#commission"]')
+ expect(page.locator('#commission')).to_be_visible()
+ assert not page.locator('#sidebar').is_visible()
+ page.click('#navigation-toggle')
  page.keyboard.press('Escape')
  assert not page.locator('#sidebar').is_visible()
  page.click('#navigation-toggle')

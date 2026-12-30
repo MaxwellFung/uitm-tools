@@ -16,7 +16,7 @@ class LivePlan(TestCase):
         self.assertNotIn('-- PRIVATE_PAIRS',script)
         self.assertIn('REVERT;',script)
         sql=script.split("$views = @'\n")[1].split("\n'@")[0]
-        self.assertEqual(len(re.split(r'(?m)^GO$',sql)),3)
+        self.assertEqual(len(re.split(r'(?m)^GO$',sql)),4)
         # SQLite fixture exercises window ranking, grouping and line filters.
         db=sqlite3.connect(':memory:')
         self.addCleanup(db.close)
@@ -49,6 +49,8 @@ class LivePlan(TestCase):
         args=([],sales,datetime(2026,12,29),date(2026,12,28),products,orders,[('bulk','retail')])
         snapshot=build_plan_source(*args)
         result=calculate_plan(snapshot,PlanRequest(lookback=1))
+        quiet=calculate_plan(snapshot,PlanRequest(lookback=2))['rows'][0]
+        self.assertEqual(quiet['average'],10)
         self.assertEqual(len(result['rows']),1)
         r=result['rows'][0]
         self.assertEqual((r['price'],r['stock'],r['incoming'],r['pending'],r['balance']),(10,0,60,30,30))
@@ -60,3 +62,31 @@ class LivePlan(TestCase):
         bad=build_plan_source(*args)
         self.assertNotEqual(bad['revision'],snapshot['revision'])
         self.assertIsNone(calculate_plan(bad,PlanRequest(lookback=1))['rows'][0]['units'])
+
+    def test_signed_planning_demand(self):
+        pairs={f'~0000000{i}':f'~0000001{i}' for i in range(3)}
+        sql=render(pairs).split("$views = @'\n")[1].split("\n'@")[0].split('\nGO\n')[-1]
+        db=sqlite3.connect(':memory:')
+        self.addCleanup(db.close)
+        db.executescript("""
+        CREATE TABLE UITMPlanProducts1(ItemCode,label,BaseUOM,BaseRate);
+        INSERT INTO UITMPlanProducts1 VALUES ('A','Demo','VIAL',1);
+        """)
+        for table in ('IV','CN'):
+            db.execute(f'CREATE TABLE {table}(DocKey,DocDate,Cancelled)')
+            db.execute(f'CREATE TABLE {table}DTL(DocKey,ItemCode,UOM,Rate,Qty,SmallestQty,LocalSubTotal)')
+            db.execute(f"INSERT INTO {table} VALUES(1,'2026-10-12','F'),(2,'2026-11-01','F'),(3,'2026-11-10','T'),(4,'2026-12-02','F')")
+        db.executescript("""
+        INSERT INTO IVDTL VALUES (1,'A','VIAL',1,10,10,100),(1,'A','VIAL',1,2,2,0),
+        (1,'A','VIAL',1,-1,-1,-10),(2,'A','VIAL',1,5,5,50),
+        (3,'A','VIAL',1,20,20,100),(4,'A','VIAL',1,7,7,70);
+        INSERT INTO CNDTL VALUES (1,'A','VIAL',1,-3,-3,-30),(2,'A','VIAL',1,5,5,50),
+        (3,'A','VIAL',1,40,40,400);
+        """)
+        sql=sql.replace('dbo.','').replace('CONVERT(nvarchar(16),Cancelled)','Cancelled')
+        sql=sql.replace('DATEADD(month,DATEDIFF(month,0,DocDate),0)',"date(DocDate,'start of month')")
+        sql=sql.replace('DATEADD(month,DATEDIFF(month,0,GETDATE())-12,0)',"'2025-12-01'")
+        sql=sql.replace('DATEADD(month,DATEDIFF(month,0,GETDATE()),0)',"'2026-12-01'")
+        db.execute(sql)
+        rows=db.execute('SELECT PeriodStart,units,Unclear,mismatch FROM UITMPlanDemand1 ORDER BY PeriodStart').fetchall()
+        self.assertEqual(rows,[('2026-10-01',8,0,0),('2026-11-01',0,0,0)])

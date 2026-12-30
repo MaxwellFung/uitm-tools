@@ -9,7 +9,7 @@ ROOT=Path(__file__).resolve().parent
 STATE=ROOT/'releases'
 REPO='MaxwellFung/uitm-tools'
 BASE='https://api.github.com/repos/'+REPO
-FILES=('site_server.py','api.py','excel.py','forecast.py','passwords.py',
+FILES=('site_server.py','commission.py','api.py','excel.py','forecast.py','passwords.py',
        'index.html','portal.js','app.css','uitm-logo.png')
 RUNS='/actions/workflows/ci.yml/runs?branch=main&event=push&per_page=1'
 _runs_cache=None

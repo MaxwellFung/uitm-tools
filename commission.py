@@ -1,0 +1,225 @@
+"""Monthly commission from invoice lines and dated, allocated receipts in MYR."""
+from collections import defaultdict
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
+from calendar import monthrange
+from excel import stock_xlsx
+
+PARTS = ['Standard','Reagent','LiverScan','Rental','Tender','Override']
+UNITS = [5000,5000,5000,4000,6000,20000]
+HEAD = ['Sales rep','Total RM','Standard','Reagent','LiverScan','Rental','Tender','Override',
+        'Target','Sales','Achieved %','Earned %','Standard base','Pending RM','Excluded base','Adjustment']
+DETAIL = ['Invoice','Date','Customer','Item','Type','GP %','Paid on','Base RM','Calculation','Status','Commission RM']
+
+
+def num(x):
+    return Decimal(str(x))
+
+
+def cash(x):
+    return num(x).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+
+
+def cutoff(d):
+    m = (d.month + 5) % 12 + 1
+    y = d.year + int(d.month > 6)
+    return date(y,m,min(d.day,monthrange(y,m)[1]))
+
+
+def rate(year, sales, target, pair=None, manager=False):
+    if not target or year not in (2026,2027):
+        return None
+    pct = num(sales)*100/target
+    if manager:
+        if year == 2026:
+            return num(1 if pct >= 100 else .5 if pct >= 80 else .2)
+        if 80 <= pct < 85:
+            return None
+        return num(.84 if pct >= 100 else .42 if pct >= 85 else 0)
+    if year == 2026:
+        return num(3 if pct >= 100 else 2 if pct >= 85 else 1 if pct >= 65 else 0)
+    if pair:
+        return num(pair[1] if pct >= 100 else pair[0] if pct >= 85 else 0)
+
+
+def classify(line,policy):
+    year = line['date'].year
+    agent, item = line['agent'], line['item'].strip().upper()
+    if agent == 'TENDER 999':
+        return 'Tender' if line['customer'] in policy['excluded'][:1+(year>=2027)] else 'NIL'
+    if agent in policy['nil']:
+        return 'NIL'
+    if item == 'REAGENT-T':
+        return 'Reagent'
+    if line.get('rental'):
+        return 'Rental'
+    if item in ('LS 001','LS 002','LS 002-L'):
+        return 'LiverScan'
+    return 'Standard'
+
+
+def report(policy, lines, period, adjustments=()):
+    first = date.fromisoformat(period+'-01')
+    end = first.replace(day=monthrange(first.year,first.month)[1])
+    names, agents = policy['names'], policy['agents']
+    inactive = set(policy.get('inactive', []))
+    manager = len(names)-1
+    targets = [sum(group) for group in zip(*policy['targets'].values(),strict=True)]
+    targets += [None]*(manager-len(targets)) + [policy.get('group_target')]
+    sales = defaultdict(int)
+    annual = defaultdict(int)
+    notes = set()
+    ledger = []
+    seen = set()
+    for raw in lines:
+        d = date.fromisoformat(raw['date'])
+        if d > end or raw.get('cancelled'):
+            continue
+        line = dict(raw,date=d,net=num(raw['net']))
+        ident = (line['invoice'],line['line'])
+        if ident in seen or line['net'] <= 0:
+            raise ValueError('Duplicate line or nonpositive base')
+        seen.add(ident)
+        kind = classify(line,policy)
+        if kind == 'NIL':
+            continue
+        if kind != 'Tender' and line['agent'] not in agents and line['agent'] not in inactive:
+            notes.add('Unmapped sales agent · '+line['agent'])
+            continue
+        rep = agents.index(line['agent']) if kind != 'Tender' and line['agent'] not in inactive else None
+        if rep == manager:
+            rep = None
+        override = kind == 'Standard' and not (d.year >= 2027 and line['customer'] in policy['excluded'])
+        if kind == 'Standard':
+            if rep is not None:
+                sales[rep,d.replace(day=1)] += line['net']
+            if override:
+                sales[manager,d.replace(day=1)] += line['net']
+            if d.year == first.year:
+                annual[line['principal']] += line['net']
+        ledger.append((line,kind,rep,override))
+    def earned(i,d):
+        pair = policy['rates'][i] if i < len(policy['rates']) else None
+        return rate(d.year,sales[i,d.replace(day=1)],targets[i],pair,i==manager)
+
+    rows = []
+    for i,name in enumerate(names):
+        target, total = targets[i], sales[i,first]
+        r = earned(i,first)
+        rows.append(dict(name=name,agent=agents[i],target=target,sales=total,rate=r,
+                         pct=num(total)*100/target if target else None,details=[],parts=dict.fromkeys(PARTS,0),
+                         pending=0,excluded=0,base=0,adjustment=0,issues=[]))
+        if r is None:
+            rows[-1]['issues'].append('Missing target or rate tier')
+    counts = defaultdict(int)
+    for line,kind,rep,override in sorted(ledger,key=lambda x:(x[0]['date'],x[0]['invoice'],x[0]['line'])):
+        d,net = line['date'],line['net']
+        due = cutoff(d)
+        gp = None if line.get('cost') is None else (net-num(line['cost']))*100/net
+        events = []
+        paid = num(0)
+        for day,value in sorted(line['payments']):
+            when = date.fromisoformat(day)
+            if when > end:
+                continue
+            value = num(value)
+            if value <= 0 or paid+value > net or when < d:
+                raise ValueError('Invalid payment allocation')
+            if when >= first:
+                events.append((day,paid,value,'Late' if when>due else 'Payable'))
+            paid += value
+        if paid < net and (due >= first or d>=first):
+            events.append(('',paid,net-paid,'Pending' if end<=due else 'Expired'))
+        recipients = [] if rep is None else [(rep,kind)]
+        if override or kind in ('Tender','Reagent','LiverScan'):
+            recipients.append((manager,'Override' if override else kind))
+        for i,part in recipients:
+            row = rows[i]
+            pct = earned(i,d)
+            full = None
+            fixed = part=='LiverScan' and i!=manager
+            formula = 'Missing rate or target'
+            if part == 'Reagent':
+                tests = line.get('tests')
+                formula = 'Missing test conversion'
+                if tests is not None and num(tests)>0:
+                    price = num('.075' if i==manager else '.15')
+                    full = num(tests)*price
+                    formula = f'{tests} tests × RM {price} × paid share'
+            elif fixed:
+                start = counts[i,d.year]
+                n = line.get('units',0)
+                formula = 'Check unit count, assignment or tier'
+                if isinstance(n,int) and n>0:
+                    counts[i,d.year] += n
+                    if i < len(policy['units']) and start+n<=len(UNITS):
+                        full = sum(UNITS[start:start+n])
+                        formula = f'Units {start+1}–{start+n} · RM {full} on full payment'
+            else:
+                pct = {'Rental':num(2),'LiverScan':num(1),'Tender':num('.5')}.get(part,pct)
+                if pct is not None:
+                    full = net*pct/100
+                    formula = f'Base × {pct}%'
+            for day,before,value,state in events:
+                payout = None
+                calc = formula
+                if gp is not None and gp < 15:
+                    state = 'GP below 15%'
+                if state in ('Late','Expired','GP below 15%'):
+                    row['excluded'] += value
+                    payout = 0
+                elif gp is None or full is None:
+                    state = 'Review'
+                    if gp is None:
+                        calc = 'Missing cost'
+                    if calc not in row['issues']:
+                        row['issues'].append(calc)
+                else:
+                    if fixed:
+                        payout = full if before+value == net else 0
+                        if before+value < net:
+                            state = 'Part paid'
+                    else:
+                        payout = cash(full*(before+value)/net)-cash(full*before/net)
+                    if state == 'Payable':
+                        row['parts'][part] += payout
+                        if part in ('Standard','Override'):
+                            row['base'] += value
+                    elif state == 'Pending':
+                        row['pending'] += payout
+                row['details'].append([line['invoice'],d.isoformat(),line['customer'],line['item'],part,
+                                       gp,day,value,calc,state,payout])
+    for adj in adjustments:
+        if adj['period']==period and adj['agent'] not in inactive:
+            row=rows[agents.index(adj['agent'])]
+            value=cash(adj['amount'])
+            row['adjustment']+=value
+            row['details'].append([adj['invoice'],'','','','Adjustment',None,'',None,adj['reason'],'Payable',value])
+    for row in rows:
+        row['total']=sum(row['parts'].values())+row['adjustment']
+        row['values']=[row['name'],row['total'],*row['parts'].values(),row['target'],row['sales'],
+                       row['pct'],row['rate'],row['base'],row['pending'],row['excluded'],row['adjustment']]
+    pools=[]
+    for name,t26,low,high,t27,award in policy['annual']:
+        target = t26 if first.year==2026 else t27
+        full_pool = high if first.year==2026 else award
+        actual = annual[name]
+        if first.year==2026:
+            award = high if actual>=target else low if actual*5>=target*4 else 0
+        elif actual<target:
+            award = 0
+        pools.append([name,target,actual,full_pool,award])
+    return dict(period=period,rows=[r for r in rows if r['agent'] not in inactive],notes=sorted(notes),pools=pools,policy=policy,
+                head=HEAD,detailHead=DETAIL,units=UNITS)
+
+
+def workbook(result):
+    def cells(values):
+        return [float(cash(v)) if isinstance(v,Decimal) else v for v in values]
+    rows = [cells(r['values'])+[' / '.join(r['issues']),result['period'],result['source']] for r in result['rows']]
+    rows += [[],['Rep',*DETAIL]]
+    for row in result['rows']:
+        rows.extend([row['name'],*cells(detail)] for detail in row['details'])
+    rows += [[],['Principal','Annual target','Sales','Full pool','Indicative only'],*map(cells,result['pools'])]
+    rows.extend([note] for note in result['notes'])
+    return stock_xlsx(HEAD+['Review','Month','Source'],rows,'Commission')

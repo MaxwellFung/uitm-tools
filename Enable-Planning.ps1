@@ -25,7 +25,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.database_principals WHERE name=N'DB-SERVER\read
         $created = 0
         foreach ($sql in ($views -split '(?m)^GO\s*$')) {
             $definition = $sql.Trim()
-            if ($definition -notmatch '^CREATE VIEW dbo\.(UITMPlan(?:Products|Orders|Map)1) AS') {throw 'Unexpected reporting view.'}
+            if ($definition -notmatch '^CREATE VIEW dbo\.(UITMPlan(?:Products|Orders|Map|Demand)1) AS') {throw 'Unexpected reporting view.'}
             $name = $Matches[1]
             $cmd.CommandText = "SELECT OBJECT_DEFINITION(OBJECT_ID('dbo.$name','V'))"
             $prior = $cmd.ExecuteScalar()
@@ -50,6 +50,7 @@ IF (SELECT COUNT(*) FROM dbo.UITMPlanMap1)<>3 OR EXISTS (
    OR a.supplier IS NULL OR b.supplier IS NULL OR a.supplier<>b.supplier
 ) THROW 51001,'Verify mapped supplier names, units and item codes',1;
 SELECT COUNT_BIG(*) FROM dbo.UITMPlanOrders1;
+SELECT COUNT_BIG(*) FROM dbo.UITMPlanDemand1;
 REVERT;
 '@
         $rows = $cmd.ExecuteScalar()

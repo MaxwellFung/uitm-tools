@@ -1,0 +1,67 @@
+from datetime import date
+from unittest import TestCase
+from commission import report, num, cutoff, rate
+
+
+class CommissionTests(TestCase):
+    def setUp(self):
+        self.p=dict(names=['Rep','Manager'],agents=['A','M'],targets={'Demo':[100]},
+                    rates=[[1.5,2.5]],units=[3],group_target=100,excluded=['X','Y'],
+                    nil=['TENDER 999'],annual=[['Demo',100,10,20,100,25]])
+        self.line=dict(invoice='IV',line=1,date='2026-12-01',item='item',agent='A',
+                       principal='Demo',customer='B',net=100,cost=85,payments=[['2026-12-11',100]])
+
+    def rows(self,month='2026-12',**kw):
+        return report(self.p,[dict(self.line,**kw)],month)['rows']
+
+    def test_thresholds(self):
+        self.assertEqual([rate(2026,n,100) for n in [64,65,84,85,100]],[0,1,1,2,3])
+        self.assertEqual([rate(2027,n,100,[1.5,2.5]) for n in [84,85,100]],[0,num('1.5'),num('2.5')])
+        self.assertEqual([rate(2027,n,100,manager=True) for n in [79,80,84,85,100]],
+                         [0,None,None,num('.42'),num('.84')])
+        self.assertEqual(self.rows()[0]['total'],3)
+        self.assertEqual(self.rows(cost=85.01)[0]['total'],0)
+        self.assertTrue(self.rows(cost=None)[0]['issues'])
+
+    def test_payout_month(self):
+        payments=[['2026-12-31',50],['2027-06-01',40],['2027-06-02',10]]
+        dec=self.rows(payments=payments)[0]
+        self.assertEqual(dec['pending'],num('1.50'))
+        self.assertEqual(dec['total'],num('1.50'))
+        june=self.rows('2027-06',payments=payments)[0]
+        self.assertEqual(june['total'],num('1.20'))
+        self.assertEqual(june['excluded'],10)
+        self.assertEqual(cutoff(date(2026,8,31)),date(2027,2,28))
+        with self.assertRaises(ValueError):
+            self.rows(payments=[['2026-12-31',101]])
+
+    def test_special(self):
+        rep,mgr=self.rows(item='REAGENT-T',tests=1)
+        self.assertEqual((rep['total'],mgr['total']),(num('.15'),num('.08')))
+        self.assertEqual(rep['sales'],0)
+        self.assertEqual(self.rows(item='LS 001',units=6)[0]['total'],45000)
+        self.assertTrue(self.rows(item='LS 001',units=7)[0]['issues'])
+        self.assertEqual(self.rows(rental=True)[0]['total'],2)
+        partial=self.rows(item='LS 001',units=1,payments=[['2026-12-11',50]])[0]
+        self.assertEqual((partial['total'],partial['pending']),(0,5000))
+        self.assertEqual(self.rows(agent='TENDER 999',customer='X')[1]['total'],num('.5'))
+        self.assertEqual(self.rows(agent='TENDER 999',customer='Y')[1]['total'],0)
+        opts=dict(date='2027-01-02',customer='Y',payments=[['2027-01-12',100]])
+        self.assertEqual(self.rows('2027-01',**opts)[1]['total'],0)
+        self.assertEqual(self.rows('2027-01',agent='TENDER 999',**opts)[1]['total'],num('.5'))
+
+    def test_duplicate_and_adjustment(self):
+        with self.assertRaises(ValueError):
+            report(self.p,[self.line,self.line],'2026-12')
+        result=report(self.p,[self.line],'2026-12',[dict(agent='A',period='2026-12',amount=-1,reason='Return',invoice='IV')])
+        self.assertEqual(result['rows'][0]['total'],2)
+        self.assertEqual(result['pools'][0][-1],20)
+
+    def test_inactive_agent_no_personal_payment(self):
+        self.p['inactive']=['Former']
+        lines=[dict(self.line,agent='Former'),dict(self.line,agent='Former',line=2,item='REAGENT-T',tests=100)]
+        adj=dict(period='2026-12',agent='Former',amount=40)
+        result=report(self.p,lines,'2026-12',[adj])
+        self.assertEqual(result['notes'],[])
+        self.assertEqual([r['agent'] for r in result['rows']],['A','M'])
+        self.assertEqual([r['total'] for r in result['rows']],[0,num('8.50')])

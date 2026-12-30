@@ -15,7 +15,7 @@ $reader=Get-LocalUser readonly
 if (!$reader.Enabled -or (Get-LocalGroupMember -SID 'S-1-5-32-544' | Where-Object {$_.SID -eq $reader.SID})){throw 'Expected standard readonly user.'}
 if(Get-ScheduledTask -TaskName $names -ErrorAction SilentlyContinue){throw 'UITM task already exists. See recovery notes.'}
 if(Test-Path $root){throw 'Uptime folder already exists. See recovery notes.'}
-$files='site_server.py','forecast.py','passwords.py','excel.py','portal.js','app.css','index.html','uitm-logo.png'
+$files='commission.py','site_server.py','forecast.py','passwords.py','excel.py','portal.js','app.css','index.html','uitm-logo.png'
 foreach($file in $files){if(!(Test-Path (Join-Path $PSScriptRoot $file))){throw 'Extract the entire ZIP first.'}}
 $readerPassword=Read-Host "Windows password for $account (password only)" -AsSecureString
 if ($null -eq $readerPassword -or $readerPassword.Length -eq 0) {throw 'No Windows password entered. No changes made.'}

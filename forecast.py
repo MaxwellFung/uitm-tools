@@ -104,7 +104,7 @@ def project_item(item, history, months, buffer):
     sales = [item['sales'].get(m) for m in history]
     total = None if None in sales else sum(Fraction(v) for v in sales)
     average = None if total is None else Fraction(total) / len(history)
-    target = None if average is None else average * Fraction(buffer)
+    target = None if average is None else max(0, average) * Fraction(buffer)
     stock = 0 if item['stock'] is None else item['stock']
     receipts = {m:Fraction(q) for m,q in item['incoming'].items()}
     obligations = {m:Fraction(q) for m,q in item['pending'].items()}
@@ -152,7 +152,7 @@ def project_item(item, history, months, buffer):
         balance = stock = None
     return dict(code=item['code'], name=item['name'], supplier=item['supplier'], unit=item['unit'],
                 price=price, price_source=item.get('price_source',''), sales=sales, total=total, average=average, stock=stock, incoming=incoming,
-                pending=pending, balance=balance, coverage=balance/average if average and balance is not None else None,
+                pending=pending, balance=balance, coverage=balance/average if average and average > 0 and balance is not None else None,
                 target=target, schedule=schedule, units=units, cost=cost, notes=notes)
 
 
@@ -253,11 +253,10 @@ def build_plan_source(stock, sales, now, latest, products, orders, pairs):
         except ValueError:
             block(row,'Verify warehouse units')
 
-    seen=set()
+    history = [month(asof, -i) for i in range(1,13)]
     for code,_,base,period,uom,q,factor,br,unclear,mismatch in sales:
         row=lookup(code)
         period=month(period,0)
-        seen.add(period)
         try:
             if unclear or mismatch or key(base)!=row['unit'] or br!=rates[key(code)]:
                 raise ValueError()
@@ -290,7 +289,7 @@ def build_plan_source(stock, sales, now, latest, products, orders, pairs):
     rows=[]
     for code in sorted(active):
         row=catalogue[code]
-        for period in sorted(seen):
+        for period in history:
             row['sales'].setdefault(period,0)
         rows.append(row)
     # Use stable input ordering so unchanged data can be exported after a cache refresh.

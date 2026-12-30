@@ -1,7 +1,7 @@
 import sys, secrets, csv, io, os
 from pathlib import Path
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from threading import Lock
 from time import monotonic
 ROOT=Path(__file__).resolve().parent
@@ -74,7 +74,7 @@ def asset(name:str):
     if name not in ('app.css','portal.js','uitm-logo.png'):raise HTTPException(404)
     return FileResponse(ROOT/name)
 
-def read(cur):
+def read(cur, *, planning=False):
     # The demand view omits partial months, so read the anchor from invoice headers.
     now, latest = cur.execute("""
         SELECT GETDATE(), MAX(DocDate)
@@ -86,7 +86,8 @@ def read(cur):
         raise ValueError('No dated, non-cancelled invoices')
     latest = latest.date() if isinstance(latest, datetime) else latest
     stock=cur.execute('SELECT ItemCode,label,base,Location,UOM,BalQty,factor,BaseRate FROM dbo.UITMForecastStock1').fetchall()
-    sales=cur.execute('SELECT ItemCode,label,base,PeriodStart,UOM,units,factor,BaseRate,Unclear,mismatch FROM dbo.UITMForecastDemand1').fetchall()
+    view = 'dbo.UITMPlanDemand1' if planning else 'dbo.UITMForecastDemand1'
+    sales=cur.execute(f'SELECT ItemCode,label,base,PeriodStart,UOM,units,factor,BaseRate,Unclear,mismatch FROM {view}').fetchall()
     if not stock or not sales: raise ValueError('Missing stock or sales rows')
     return stock,sales,now,latest
 
@@ -127,11 +128,17 @@ def planning_snapshot():
                 db.timeout = 25
                 cur = db.cursor()
                 api.verify(cur)
-                inputs = read(cur)
+                signed = cur.execute("SELECT HAS_PERMS_BY_NAME('dbo.UITMPlanDemand1','OBJECT','SELECT')").fetchone()[0] == 1
+                inputs = read(cur, planning=signed)
                 products = cur.execute('SELECT ItemCode,label,BaseUOM,BaseRate,supplier,UnitPrice,PriceRate,PriceSource,PriceDate FROM dbo.UITMPlanProducts1').fetchall()
                 orders = cur.execute('SELECT ItemCode,kind,DueDate,SmallUnits,BadUnits FROM dbo.UITMPlanOrders1').fetchall()
                 pairs = cur.execute('SELECT PurchaseCode,SalesCode FROM dbo.UITMPlanMap1').fetchall()
                 source = build_plan_source(*inputs,products,orders,pairs)
+                if signed:
+                    source['label'] = 'AutoCount · Net of credit notes'
+                else:
+                    source['label'] = 'AutoCount · Previous method · Credit notes not deducted'
+                    source['revision'] = 'legacy-' + source['revision']
             plan_cache.update(time=monotonic(),data=source)
         return plan_cache['data']
 
@@ -152,6 +159,63 @@ def planning(options: PlanRequest, export: bool=False):
     if export:
         return Response(export_plan(result),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     return result
+
+
+# Compensation is available only with separate server-side credentials.
+# Older supervisors omit commission.py. Keep stock planning available in that case.
+commission_preview = None
+commission_dir = Path(r'C:\Program Files\UITM Uptime\private')
+commission_attempts = deque()
+
+
+def commission_month():
+    return datetime.now(timezone(timedelta(hours=8))).strftime('%Y-%m')  # Malaysia
+
+
+@app.post('/api/commission',dependencies=[Depends(authorize)])
+def commission_report(request:Request, period:str='', export:bool=False):
+    import json
+    demo = getattr(api,'preview',False) and commission_preview is not None
+    if demo:
+        policy, source = commission_preview()
+    else:
+        auth = commission_dir/'commission.auth'
+        if not auth.is_file():
+            raise HTTPException(503,'Commission access is not configured on this server.')
+        supplied=request.headers.get('x-commission-password','')
+        if not supplied:
+            raise HTTPException(403,'Enter the commission password.')
+        with login_lock:
+            now=monotonic()
+            while commission_attempts and commission_attempts[0]<=now-60:
+                commission_attempts.popleft()
+            if len(commission_attempts)>=8:
+                raise HTTPException(429,'Wait a minute before retrying.')
+            if len(supplied)>256 or not matches(supplied,auth.read_text('ascii')):
+                commission_attempts.append(now)
+                raise HTTPException(403,'Check the commission password.')
+        try:
+            policy,source=[json.loads((commission_dir/f'commission-{k}.json').read_text('utf8'))
+                           for k in ('policy','ledger')]
+        except (OSError,ValueError):
+            raise HTTPException(503,'The private policy or receipt ledger is unavailable.')
+    try:
+        from commission import report,workbook
+        current=commission_month()
+        months=sorted({m for m in source['months'] if m <= current and m[:4] in ('2026','2027')
+                       and len(m)==7 and m[4]=='-' and '01'<=m[5:]<='12' and m[5:].isdigit()})
+        if not months:
+            raise HTTPException(422,'No current or past commission months are available.')
+        period=period or months[-1]
+        if period not in months:
+            raise HTTPException(422,'Select an available commission month.')
+        result=report(policy,source['lines'],period,source.get('adjustments',[]))
+        result.update(months=months,demo=demo,source='Sample transactions' if demo else 'Imported ledger')
+        if export:
+            return Response(workbook(result),media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        return result
+    except (ImportError,KeyError,ValueError,IndexError,TypeError,ArithmeticError):
+        raise HTTPException(503,'Check the commission module, policy and payment allocations.')
 
 
 @app.get('/api/forecast',dependencies=[Depends(authorize)])

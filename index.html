@@ -13,6 +13,7 @@
       <span class="mode-icon mode-icon-stock_forecast" aria-hidden="true"></span>Nina Stock Planning
     </a>
     <a class="mode-button" href="#planning" hidden><span class="mode-icon mode-icon-plan" aria-hidden="true"></span>Chee San Stock Planning</a>
+    <a class="mode-button" href="#commission"><span class="mode-icon mode-icon-commission" aria-hidden="true"></span>Commission</a>
   </nav>
   <section class="source-section" aria-labelledby="source-title">
     <h2 id="source-title">Data source</h2>
@@ -65,4 +66,14 @@
     Each suggestion restores the selected buffer after demand, rounded up to the purchase increment.
     The six-month total excludes existing orders. No orders are placed.</details>
   </footer>
-</section></section></main></body></html>
+</section>
+<section id="commission" aria-labelledby="title" tabindex="-1" hidden>
+  <div class="pay-bar"><h2>Monthly commissions</h2>
+    <label>Collection month <select id="pay-month" disabled></select></label>
+    <button id="pay-export" disabled>Export Excel</button>
+  </div>
+  <form id="pay-unlock" hidden><label>Commission password <input type="password" id="pay-password" required autocomplete="off"></label> <button class="primary">Unlock</button></form>
+  <div role="status" id="pay-status"></div>
+  <div id="pay-content"></div>
+</section>
+</section></main></body></html>

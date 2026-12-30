@@ -29,6 +29,45 @@ def sample_plan():
     ])
 
 
+def sample_commission():
+    import json
+    from pathlib import Path
+    path=Path.home()/'uitm-tools-local'/'commission-policy.json'
+    if path.is_file():
+        p=json.loads(path.read_text(encoding='utf8'))
+    else:
+        p=dict(names=[f'Rep {n}' for n in range(1,7)]+['Manager'],agents=list('ABCDEFI'),inactive=['G','H'],
+               targets={'Demo':[100000]*6},rates=[[1.5,2.5]]*6,units=[3]*5,
+               excluded=['Tender A','Tender B'],nil=['TENDER 999'],annual=[['Demo',1000000,1000,2000,1200000,2500]])
+    targets=list(map(sum,zip(*p['targets'].values())))
+    p['group_target']=sum(targets)
+    lines=[]
+    for m in range(24):
+        period=f'{2026+m//12}-{m%12+1:02}'
+        def add(i,net,item='Product',paid=None,margin=.32,**kwargs):
+            principal=next((k for k,v in p['targets'].items() if i<len(v) and v[i]),next(iter(p['targets'])))
+            lines.append(dict(invoice=f'DEMO-{len(lines)+1:04}',line=1,date=period+'-02',
+                agent=p['agents'][i] if i>=0 else 'TENDER 999',customer='Sample '+str(i+1) if i>=0 else p['excluded'][0],
+                net=net,cost=round(net*(1-margin),2),principal=principal,item=item,
+                payments=paid if paid is not None else [[period+'-15',net]],**kwargs))
+        for i,target in enumerate(targets):
+            value=round(target*([1.05,.92,1.12,.78,.97,1.03][i]+(m%3-1)*.04))
+            now=round(value*.78)
+            payments=[[period+'-11',now]]
+            if m<23:
+                payments.append([f'{2026+(m+1)//12}-{(m+1)%12+1:02}-18',value-now])
+            add(i,value,paid=payments)
+        add(0,2500,margin=.1)
+        add(5,6000,'REAGENT-T',tests=1100+m*10)
+        add(1,7500,'LS 002-L',rental=True)
+        add(-1,50000,'Tender')
+        if m%3==2:
+            add(0,200000,'LS 001',units=1)
+        if m==5:
+            add(2,4000,paid=[['2026-12-10',4000]])
+    return p,dict(lines=lines,months=[f'{2026+m//12}-{m%12+1:02}' for m in range(24)])
+
+
 def build_preview(password, delay=0):
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1'])
@@ -44,6 +83,7 @@ def build_preview(password, delay=0):
         return stock, sales, now, datetime(2026,11,28).date()
 
     s.planning_snapshot = sample_plan
+    s.commission_preview = sample_commission
     s.snapshot = snapshot
     return s
 
