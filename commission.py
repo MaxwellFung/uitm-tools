@@ -143,6 +143,7 @@ class SalesSplit(SalesFilter):
 
 
 class SalesRules(Settings):
+    repRulesVersion:Literal[2]=2
     inactive:Codes=sorted(INACTIVE_REPS)
     excludedCustomers:Codes=list(EXCLUDED_CUSTOMERS)
     excludedProducts:Codes=[]
@@ -157,10 +158,10 @@ class SalesRules(Settings):
     groupPrincipals:Codes=sorted(GROUP_BRANDS)
     repRules:list[TargetFilter]=[
         TargetFilter(name='Courier',products=['COURIER']),
-        TargetFilter(name='Deposit',ledgers=['302-1500']),
-        TargetFilter(name='Outside sales ledger · 502-1000',ledgers=['502-1000']),
-        TargetFilter(name='Coloplast',categories=['Coloplast']),
-        TargetFilter(name='PT self-payment',categories=['PT self-payment'])]
+        TargetFilter(name='Deposit',enabled=False,ledgers=['302-1500']),
+        TargetFilter(name='Ledger 502-1000',enabled=False,ledgers=['502-1000']),
+        TargetFilter(name='Coloplast',include=True,categories=['Coloplast']),
+        TargetFilter(name='PT self-payment',include=True,categories=['PT self-payment'])]
     groupRules:list[TargetFilter]=[
         TargetFilter(name='Courier',products=['COURIER']),
         TargetFilter(name='Qwalys equipment',principals=['DIAGAST'],products=['90870']),

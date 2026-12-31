@@ -44,6 +44,25 @@ class AnnualTests(TestCase):
         row=self.calculate()['rows'][0]
         self.assertEqual((row['sales'],row['total']),(100,1))
 
+    def test_manual_sales_migration_and_later_edits(self):
+        legacy=self.rules['salesRules']
+        legacy.pop('repRulesVersion')
+        for r in legacy['repRules']:
+            r['include']=False
+            r['enabled']=True
+        legacy['repRules'][2]['name']='Outside sales ledger · 502-1000'
+        updated=server.active_annual_rules(self.rules)
+        self.assertEqual([r.include for r in updated.salesRules.repRules],[False,False,False,True,True])
+        self.assertEqual([r.enabled for r in updated.salesRules.repRules],[True,False,False,True,True])
+        updated.salesRules.repRules[1].enabled=True
+        self.assertFalse(legacy['repRules'][-1]['include'])
+        updated.salesRules.repRules[-1].include=False
+        saved=updated.model_dump(mode='json')
+        self.assertTrue(server.active_annual_rules(saved).salesRules.repRules[1].enabled)
+        self.assertFalse(server.active_annual_rules(saved).salesRules.repRules[-1].include)
+        legacy['repRules'][-1]['agents']=['A']
+        self.assertFalse(server.active_annual_rules(self.rules).salesRules.repRules[-1].include)
+
     def test_migration_and_explicit_clearing(self):
         self.rules.pop('salesRules')
         self.rules['full']=False

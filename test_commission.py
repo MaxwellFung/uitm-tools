@@ -297,15 +297,18 @@ class ReconciliationTests(TestCase):
                date(2026,10,7),1,90,None,0,'OR','IV','501-2000','ASD','Coloplast')]
         lines=live_source(rows,self.p,'','2026-10')['lines']
         rep,boss=report(self.p,lines,'2026-10')['rows']
-        self.assertEqual((rep['sales'],boss['sales']),(0,90))
-        self.assertEqual(rep['salesLines'][0][-2],'Coloplast')
+        self.assertEqual((rep['sales'],boss['sales']),(90,90))
+        self.assertEqual(rep['salesLines'][0][-2:],['Included',90])
         self.assertEqual(rep['details'][0][10],'Payable')
 
     def test_classification_boundaries(self):
         from commission import group_reason,individual_reason
-        for ledger,category in [('302-1500',''),('502-1000',''),('501-2000','PT self-payment')]:
+        for category in ['PT self-payment','Coloplast']:
+            self.assertFalse(individual_reason(dict(self.line,date=date(2026,10,7),ledger='501-2000',category=category),[]))
+        for ledger,category in [('302-1500',''),('502-1000','')]:
             line=dict(self.line,date=date(2026,10,7),ledger=ledger,category=category)
-            self.assertTrue(individual_reason(line,[]))
+            self.assertFalse(individual_reason(line,[]))
+            self.assertEqual(individual_reason(dict(line,item='COURIER'),[]),'Courier')
             self.assertFalse(individual_reason(dict(line,date=date(2027,1,1)),[]))
         self.assertTrue(group_reason(dict(self.line,principal='DIAGAST',item='90870')))
         self.assertFalse(group_reason(dict(self.line,principal='DIAGAST',item='OTHER')))

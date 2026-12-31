@@ -356,8 +356,25 @@ def digest(obj):
     return hashlib.sha256(json.dumps(obj,sort_keys=True,allow_nan=False).encode()).hexdigest()
 
 
+def active_annual_rules(data):
+    """Update untouched legacy sales filters without rewriting archived versions."""
+    from commission import AnnualRules,TargetFilter
+    plan=AnnualRules.model_validate(data)
+    settings=plan.salesRules
+    if 'repRulesVersion' not in settings.model_fields_set:
+        for rule in settings.repRules:
+            if rule.name in ('Coloplast','PT self-payment') and rule==TargetFilter(name=rule.name,categories=[rule.name]):
+                rule.include=True
+            elif rule==TargetFilter(name='Deposit',ledgers=['302-1500']):
+                rule.enabled=False
+            elif rule==TargetFilter(name='Outside sales ledger · 502-1000',ledgers=['502-1000']):
+                rule.enabled=False
+                rule.name='Ledger 502-1000'
+    return plan
+
+
 def rule_state():
-    from commission import AnnualRules,initial_rules
+    from commission import initial_rules
     policy=read_policy()
     plans=initial_rules(policy)
     store=rules_directory()
@@ -379,9 +396,9 @@ def rule_state():
                 upgrade(saved['draft'])
             history[year]=saved['versions']
             if saved.get('draft'):
-                drafts[year]=AnnualRules.model_validate(saved['draft']).model_dump(mode='json')
+                drafts[year]=active_annual_rules(saved['draft']).model_dump(mode='json')
             if history[year]:
-                plans[year]=AnnualRules.model_validate(history[year][-1]['rules'])
+                plans[year]=active_annual_rules(history[year][-1]['rules'])
     except (OSError,ValueError,KeyError,TypeError):
         raise HTTPException(503,'Cannot read published commission rules. Check the server files.')
     revision=digest([policy,history,drafts])
