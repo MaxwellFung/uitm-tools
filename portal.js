@@ -417,7 +417,7 @@ function drawCommission(result){
    const parts=Object.entries({...r.parts,Adjustment:r.adjustment}).filter(([,v])=>v)
     .map(([k,v])=>k+' '+amount(v)).join(' + ');
    detail.replaceChildren(heading,node('strong',(parts||'No calculated payments')+' = RM '+amount(r.total)));
-   const explain=r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+fmt.format(r.rate)+'% earned this month';
+   const explain=r.inactive?'Inactive · sales shown for reference only':r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+fmt.format(r.rate)+'% earned this month';
    detail.append(node('p',explain+'. The invoice month sets the rate. Commission is released once the entire invoice clears. Pending RM is an estimate.'));
    if(r.salesLines?.length)detail.append(paySection('Sales reconciliation · RM '+amount(r.sales),
     node('p','Invoice and credit activity for this month. Receipts below determine payout timing.'),
@@ -444,7 +444,7 @@ function drawCommission(result){
    }
   };
   const sales=node('span',amount(r.sales)+' / ');
-  sales.append(node('strong',r.target==null?'Target pending':amount(r.target)));
+  sales.append(node('strong',r.inactive?'Inactive':r.target==null?'Target pending':amount(r.target)));
   const achieved=node('span',r.pct==null?'—':display(r.pct)+'%');
   if(r.pct!=null){
    const progress=node('progress');
@@ -472,10 +472,11 @@ function drawCommission(result){
  rules.append(paySection('Payment eligibility and timing',
    node('p','At least '+p.gp+'% gross margin. Payment within '+p.window+' calendar months of invoice, including the deadline. Full settlement requires receipts and linked credits to cover all invoice lines. Only the amount after credits earns commission.'),
    node('p','Invoice-month rates apply to later collections. Unpaid and low-margin standard sales count toward the monthly target. Credits reduce sales in the credit-note month. Only excess commission already earned is reversed.'),
+   node('p','Customers excluded from sales achievement and all commissions · '+list(result.excludedCustomers||[])),
    node('p','Excluded agents · '+list(p.ignored)+'. Explicit replacement rules for these agents can pay the manager. Manager override exclusions · '+list(p.noOverride)),
    node('p','Rental codes · '+list(p.rentals)+'. Verify rental status · '+list(p.uncertain))),
   paySection('Sales checkpoints · achievement → commission',payTable(['Name','Agent','Checkpoints'],rates)),
-  paySection('Monthly targets · '+period,payTable(['Name','Monthly target (RM)'],rows.map(r=>[r.name,r.target??'Pending'])),
+  paySection('Monthly targets · '+period,payTable(['Name','Monthly target (RM)'],rows.map(r=>[r.name,r.inactive?'Inactive':r.target??'Pending'])),
     ...(Object.keys(p.targets).length?[payTable(['Principal',...p.people.slice(0,-1).map(x=>x.name)],Object.entries(p.targets).map(([k,v])=>[k,...p.people.slice(0,-1).map((_,i)=>v[i]??null)]))]:[])));
  if(p.increases.length)rules.append(paySection('Customer increases',
   node('p','Applied to commission for the sales rep and manager, before rounding. Sales and targets stay the same.'),

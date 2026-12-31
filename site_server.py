@@ -380,10 +380,14 @@ def get_receipts(policy,period,current,stage):
             extended=cur.execute("SELECT OBJECT_ID(N'dbo.UITMCommission2',N'V')").fetchone()[0]
             query="""SELECT DocNo,DocDate,DebtorCode,SalesAgent,DtlKey,ItemCode,ItemBrand,
                 UOM,Qty,LocalSubTotalExTax,LocalTotalCost,PaidOn,Allocation,Applied,CreditDate,CheckLink"""
-            cur.execute(query+(',ReferenceNo,RecordKind FROM dbo.UITMCommission2' if extended else
+            classified=extended and cur.execute("SELECT OBJECT_ID(N'dbo.UITMCommissionClassified',N'V')").fetchone()[0]
+            cur.execute(query+(',ReferenceNo,RecordKind,Ledger,ProjectCode,SalesCategory FROM dbo.UITMCommissionClassified' if classified else
+                               ',ReferenceNo,RecordKind FROM dbo.UITMCommission2' if extended else
                                ' FROM dbo.UITMCommission1'))
             stage[0]='allocation'
             source=live_source(cur,policy,period,current)
+            if not classified:
+                source['notes'].append('Ledger and project codes unavailable. Check sales classifications before payout.')
             if not extended:
                 source['notes'].append('Server update required. OR numbers and credit amounts are unavailable. Credited invoices are held for review.')
             return source,'AutoCount (provisional)'

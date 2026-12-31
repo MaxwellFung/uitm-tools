@@ -385,6 +385,7 @@ def visible_invoice(invoice):
 
 # 2026 manager sheet, rows 7–22. Target credit is independent of
 # the recipient of any special payment on a tender or rental.
+INACTIVE_REPS=frozenset({'LELIA 379','MAISARA'})
 GROUP_BRANDS={
     'amt','spectrum','spectrum vascular','bard','bard (makna)','makna port',
     'b braun','b.braun','cg bio','diagast','diagast excl. tender','immulab',
@@ -393,16 +394,48 @@ GROUP_BRANDS={
 }
 
 
+EXCLUDED_CUSTOMERS = ('B-T001',)
+
+
+def customer_excluded(customer):
+    return customer.strip().upper() in EXCLUDED_CUSTOMERS
+
+
 def group_reason(line):
     brand=line['principal'].strip().casefold()
     if line['item'].upper()=='COURIER':
         return 'Courier'
-    if brand=='services' and line['item'].upper() in {'EST','PM','PS'}:
+    item=line['item'].upper()
+    if brand=='diagast' and item=='90870':
+        return 'Qwalys equipment'
+    if brand=='nipro' and item=='C-SHIS2025-WYS-E.':
+        return ''
+    if not brand and line.get('ledger')=='501-2000':
+        if line.get('project') in {'HEM','ADV','SVR'} or line.get('category') in {'Coloplast','Bard pledgets','Spectrum'}:
+            return ''
+    if brand=='services' and item in {'EST','PM'}:
         return ''
     if brand.startswith('diagast') and line['customer'].upper()=='S-R025':
         return 'Pharmaniaga tender'
+    if not brand:
+        return 'Missing principal'
     if brand not in GROUP_BRANDS:
         return 'Outside principal list'
+    return ''
+
+
+def individual_reason(line,replacements):
+    if replacements:
+        return 'Special rule · '+replacements[0].name
+    if line['date'].year==2026:
+        if line['item'].upper()=='COURIER':
+            return 'Courier'
+        if line.get('ledger')=='302-1500':
+            return 'Deposit'
+        if line.get('ledger')=='502-1000':
+            return 'Outside sales ledger · 502-1000'
+        if line.get('category') in {'Coloplast','PT self-payment'}:
+            return line['category']
     return ''
 
 
@@ -436,6 +469,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     notes=set()
     ledger=[]
     invoices=defaultdict(list)
+    excluded_docs=set()
     seen=set()
     parts=['Standard',*[r.name for r in plan.specials if r.enabled and (r.rep.kind!='off' or r.manager.kind!='off')],'Override']
     for raw in lines:
@@ -453,12 +487,22 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
             raise ValueError('Duplicate line or nonpositive base')
         seen.add(ident)
         line['credits']=credit_events(line,end)
-        if not line.get('creditOnly'):
-            invoices[invoice].append(line)
         movements=[(d.replace(day=1),-line['net'] if line.get('creditOnly') else line['net'])]
         movements.extend((when.replace(day=1),-value) for when,value,_ in line['credits'])
         agent=line['agent'].upper()
         boss=cfg.people[-1].code.upper()
+        # Keep an audit trail but never send excluded sales to settlement,
+        # special rules, volume tiers, overrides or annual incentives.
+        if customer_excluded(line['customer']):
+            reason='Excluded customer · '+line['customer'].strip().upper()
+            if invoice[1]:
+                excluded_docs.add(invoice[1])
+            if agent!=boss and position(cfg,agent) is not None:
+                record(agent,reason)
+            record(boss,reason)
+            continue
+        if not line.get('creditOnly'):
+            invoices[invoice].append(line)
         rental=line.get('rental') or contains(cfg.rentals,line['item'])
         selected=[r for r in cfg.specials if matches_rule(r,line,bool(rental))]
         ignored=contains(cfg.ignored,agent)
@@ -483,13 +527,12 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         replacements=[r for r in selected if r.mode=='replace']
         if len(replacements)>1:
             notes.add(f"Overlapping rules. {replacements[0].name} takes priority over {replacements[1].name}.")
-        if replacements and rep:
-            record(rep,'Special rule · '+replacements[0].name)
+        if rep:
+            record(rep,individual_reason(line,replacements))
+        eligible_rep=rep and agent not in INACTIVE_REPS
         if not replacements:
-            if rep:
-                record(rep,'Courier' if d.year==2026 and line['item'].upper()=='COURIER' else '')
-                if agent not in ('LELIA 379','MAISARA'):
-                    recipients.append((rep,'Standard',None))
+            if eligible_rep:
+                recipients.append((rep,'Standard',None))
             if not contains(cfg.noOverride,line['customer']):
                 if not grouped:
                     record(boss)
@@ -498,7 +541,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                 if month.year==first.year:
                     annual[line['principal'].casefold()]+=amount
         for r in replacements[:1]+[r for r in selected if r.mode=='add']:
-            if rep and r.rep.kind!='off' and agent not in ('LELIA 379','MAISARA'):
+            if eligible_rep and r.rep.kind!='off':
                 recipients.append((rep,r.name,r.rep))
             if r.manager.kind!='off':
                 recipients.append((boss,r.name,r.manager))
@@ -527,13 +570,14 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     rows={}
     def add_person(p,historical=False):
         code=p.code.upper()
-        target=None if historical else person_target(plan,position(plan,code),first.month)
+        inactive=code in INACTIVE_REPS
+        target=None if historical or inactive else person_target(plan,position(plan,code),first.month)
         total=sales[code,first]
-        r=None if historical else earned(code,first)
-        row=dict(name=p.name,agent=p.code,salesLines=breakdown[code],settlements={},target=target,sales=total,rate=r,
+        r=None if historical or inactive else earned(code,first)
+        row=dict(name=p.name,inactive=inactive,agent=p.code,salesLines=breakdown[code],settlements={},target=target,sales=total,rate=r,
                  pct=num(total)*100/num(target) if target else None,details=[],parts=dict.fromkeys(parts,0),
                  pending=0,excluded=0,base=0,adjustment=0,issues=[])
-        if r is None and not historical:
+        if r is None and not historical and not inactive:
             row['issues'].append('Missing target or rate tier')
         rows[code]=row
     for p in plan.people:
@@ -634,9 +678,15 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                     row['hiddenSM']=True
     for adj in adjustments:
         if adj['period']==period:
+            if customer_excluded(adj.get('customer','')) or adj['invoice'].strip().casefold() in excluded_docs:
+                notes.add('Excluded customer · adjustment withheld for '+adj['invoice'])
+                continue
             row=rows.get(adj['agent'].upper())
             if row is None:
                 notes.add('Unassigned adjustment for '+adj['agent']+' on '+adj['invoice'])
+                continue
+            if row['inactive']:
+                notes.add('Inactive agent · adjustment withheld for review on '+adj['invoice'])
                 continue
             value=cash(adj['amount'])
             row['adjustment']+=value
@@ -656,7 +706,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         award=lookup(pool.steps,actual,pool.target) or 0
         pools.append([pool.name,pool.target,actual,pool.steps[-1][1],award])
     head=['Sales rep','Total RM',*parts,'Target','Sales','Achieved %','Earned %','Standard base','Pending RM','Excluded base','Adjustment']
-    return dict(period=period,otherSales=sorted(other.items()),rows=list(rows.values()),notes=sorted(notes),pools=pools,standardCollections=standard_collections,
+    return dict(period=period,excludedCustomers=EXCLUDED_CUSTOMERS,otherSales=sorted(other.items()),rows=list(rows.values()),notes=sorted(notes),pools=pools,standardCollections=standard_collections,
                 policy=plan.model_dump(mode='json'),head=head,detailHead=DETAIL,parts=parts,
                 invoiceYears=sorted(invoice_years,reverse=True))
 
@@ -691,7 +741,7 @@ def _summary(result):
                  count=len(people),freeze_columns=1)
     adjustment_col = excel_column(9+len(parts))
     for n,r in enumerate(people,first):
-        status = 'Review' if r['issues'] else 'Targets only' if result.get('future') else 'Calculated'
+        status = 'Inactive' if r.get('inactive') else 'Review' if r['issues'] else 'Targets only' if result.get('future') else 'Calculated'
         total = Formula(f'SUM(I{n}:{adjustment_col}{n})',r['total'])
         sheet.row([r['name'],total,r['sales'],r['target'],_fraction(r['pct']),_fraction(r['rate']),
                    r['pending'],status,*(r['parts'][p] for p in parts),r['adjustment'],r['base'],r['excluded'],
@@ -801,6 +851,7 @@ def _eligibility(sheet, plan, label):
     for title,codes in [('Excluded agent codes',plan.ignored),('Customers excluded from standard override',plan.noOverride),
                         ('Rental products',plan.rentals),('Verify rental status',plan.uncertain)]:
         sheet.line(f"{title}   {', '.join(codes) or 'None'}",'text')
+    sheet.line('Excluded from sales achievement and all commissions · '+', '.join(EXCLUDED_CUSTOMERS))
     sheet.line('An excluded agent can still qualify the manager for a payout under a replacement rule.')
     sheet.line('Override exclusions remove sales from the manager’s standard target calculation and payout.')
     sheet.line('See Special rules for conditions that apply only to specific agents, customers or products.')
@@ -896,7 +947,7 @@ def live_source(records, policy, period, current):
         return str(v or '').strip()
     for (invoice, day, customer, agent, key, item, brand, unit, qty, net, cost,
          payment, allocation, value, credit, mismatch, *extra) in records:
-        ref,kind=extra or ('','IV')
+        ref,kind=extra[:2] or ('','IV')
         ref=text(ref)
         day = day.isoformat()[:10]
         months.add(day[:7])
@@ -917,6 +968,9 @@ def live_source(records, policy, period, current):
             line = dict(invoice=text(invoice),date=day,customer=text(customer),agent=text(agent).upper(),
                         line=key,item=text(item).upper(),principal=principal,
                         net=num(net),cost=cost if (cost and cost>0) or (cost==0 and text(item).upper()=='COURIER') else None,payments=[],credits=[])
+            if len(extra)>2:
+                ledger,project,category=extra[2:]
+                line.update(ledger=text(ledger),project=text(project),category=text(category))
             line.update(live=True,uom=text(unit).upper(),qty=qty)
             if not extra and credit and credit.isoformat()[:7]<=until:
                 line['review']='Credit amount unavailable. Review invoice'
@@ -945,8 +999,8 @@ def live_source(records, policy, period, current):
             standalone.append(dict(invoice='',line=allocation,creditOnly=ref,date=day,
                                    customer=customer,agent=agent,item=item,principal=principal,
                                    net=num(value),payments=[],credits=[],cost=None,live=True))
-            if day[:7]==until:
+            if day[:7]==until and not customer_excluded(customer):
                 notes.add(f'{ref} · No linked invoice. Check commission reversal and agent assignment.')
-        else:
+        elif not customer_excluded(customer):
             notes.add(f'{ref} · Cannot match credit to an invoice or sales agent. Review before payout.')
     return dict(months=sorted(months),lines=[*lines.values(),*standalone],notes=sorted(notes))

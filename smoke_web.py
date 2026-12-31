@@ -190,7 +190,8 @@ with sync_playwright() as p:
  cells=page.locator('.pay-main tbody tr').first.locator('td')
  actual,target=[float(v.replace(',','')) for v in cells.nth(1).inner_text().split(' / ')]
  assert cells.nth(2).inner_text().strip()==f'{actual/target*100:.2f}'.rstrip('0').rstrip('.')+'%'
- expect(page.locator('.pay-metrics')).to_contain_text('2 of 9')
+ expect(page.locator('.pay-metrics')).to_contain_text('0 of 9')
+ expect(page.locator('.pay-main tbody tr').filter(has_text='Inactive')).to_have_count(2)
  page.locator('#commission').evaluate('(el)=>el.scrollTop=75')
  def position():
   return page.evaluate("() => [document.querySelector('#commission').scrollTop,document.querySelector('.pay-main').scrollLeft,document.querySelector('.pay-main button').getBoundingClientRect().top]")

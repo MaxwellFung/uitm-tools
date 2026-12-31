@@ -201,6 +201,31 @@ class ReconciliationTests(TestCase):
         self.line=dict(invoice='SALE',line=1,date='2026-10-07',item='item',agent='A',
                        principal='BARD',customer='B',net=90,cost=40,payments=[['2026-10-06',90,'OR']])
 
+    def test_customer_exclusion_before_all_commission_rules(self):
+        self.p['annual']=[['BARD',100,10,20,100,25]]
+        lines=[dict(self.line,customer=' b-t001 '),
+               dict(self.line,customer='B-T001',invoice='UNPAID',payments=[]),
+               dict(self.line,customer='B-T001',invoice='TENDER',agent='TENDER 999'),
+               dict(self.line,customer='B-T001',invoice='RETURN',payments=[],creditOnly='CN')]
+        adj=dict(period='2026-10',invoice='SALE',agent='A',amount=12,reason='Test')
+        result=report(self.p,lines,'2026-10',[adj])
+        for row in result['rows']:
+            self.assertEqual((row['sales'],row['total'],row['pending'],row['details']),(0,0,0,[]))
+            self.assertTrue(row['salesLines'])
+            for entry in row['salesLines']:
+                self.assertEqual(entry[-2:],['Excluded customer · B-T001',0])
+        self.assertEqual(result['standardCollections'],0)
+        self.assertEqual(result['pools'][0][2],0)
+        other=dict(self.line,customer='B-T001A',invoice='OTHER')
+        self.assertEqual(report(self.p,lines+[other],'2026-10')['rows'][0]['sales'],90)
+
+    def test_customer_exclusion_changes_rate(self):
+        self.p['targets']={'Demo':[1000]}
+        lines=[dict(self.line,net=600,payments=[]),
+               dict(self.line,invoice='EXCLUDED',customer='B-T001',net=100,payments=[])]
+        rep=report(self.p,lines,'2026-10')['rows'][0]
+        self.assertEqual((rep['sales'],rep['rate']),(600,0))
+
     def test_advance_courier_once(self):
         from commission import live_source
         rows=[('SALE',date(2026,10,7),'B','A',key,item,'BARD','U',1,n,cost,
@@ -227,3 +252,34 @@ class ReconciliationTests(TestCase):
         self.assertEqual((manager['sales'],manager['total']),(90,0))
         self.assertEqual(sum(r[-1] for r in manager['salesLines']),90)
         self.assertEqual(result['otherSales'],[('UI',180)])
+
+    def test_resigned_reps_keep_sales_without_pending_or_payments(self):
+        self.p['inactive']=['LELIA 379','MAISARA']
+        lines=[dict(self.line,agent=code,invoice=code) for code in self.p['inactive']]
+        result=report(self.p,lines,'2026-10',[dict(agent='MAISARA',period='2026-10',invoice='IV',amount=50)])
+        for row in result['rows'][1:-1]:
+            self.assertTrue(row['inactive'])
+            self.assertEqual((row['sales'],row['total'],row['pending'],row['issues']),(90,0,0,[]))
+        self.assertEqual(result['rows'][-1]['sales'],180)
+        self.assertTrue(result['notes'])
+
+    def test_classified_target_credit_is_independent_of_receipts(self):
+        from commission import live_source
+        rows=[('IV',date(2026,10,7),'B','A',1,None,None,'U',1,90,40,
+               date(2026,10,7),1,90,None,0,'OR','IV','501-2000','ASD','Coloplast')]
+        lines=live_source(rows,self.p,'','2026-10')['lines']
+        rep,boss=report(self.p,lines,'2026-10')['rows']
+        self.assertEqual((rep['sales'],boss['sales']),(0,90))
+        self.assertEqual(rep['salesLines'][0][-2],'Coloplast')
+        self.assertEqual(rep['details'][0][10],'Payable')
+
+    def test_classification_boundaries(self):
+        from commission import group_reason,individual_reason
+        for ledger,category in [('302-1500',''),('502-1000',''),('501-2000','PT self-payment')]:
+            line=dict(self.line,date=date(2026,10,7),ledger=ledger,category=category)
+            self.assertTrue(individual_reason(line,[]))
+            self.assertFalse(individual_reason(dict(line,date=date(2027,1,1)),[]))
+        self.assertTrue(group_reason(dict(self.line,principal='DIAGAST',item='90870')))
+        self.assertFalse(group_reason(dict(self.line,principal='DIAGAST',item='OTHER')))
+        self.assertFalse(group_reason(dict(self.line,principal='',project='HEM',ledger='501-2000')))
+        self.assertTrue(group_reason(dict(self.line,principal='',project='OFF',ledger='673-1000')))
