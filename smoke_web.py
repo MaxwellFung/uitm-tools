@@ -192,6 +192,16 @@ with sync_playwright() as p:
  page.fill('#pay-secret','test-commission')
  page.press('#pay-secret','Enter')
  expect(page.locator('.pay-main tbody tr')).to_have_count(10)
+ def check_agent_width():
+  assert page.locator('.pay-main button').last.evaluate('''btn=>{
+   const original=btn.textContent, height=btn.offsetHeight;
+   btn.textContent='NOT USED 000';
+   const fits=btn.offsetHeight===height && btn.scrollWidth<=btn.clientWidth &&
+    btn.getBoundingClientRect().right<=btn.parentElement.getBoundingClientRect().right;
+   btn.textContent=original;
+   return fits;
+  }''')
+ check_agent_width()
  expect(page.locator('.pay-banner')).to_contain_text('Sample transactions')
  assert page.locator('.pay-main th').all_text_contents()[:5]==['Sales rep','Sales / target (RM)','Achieved','Commission rate','Total RM']
  expect(page.locator('.pay-main tbody td:nth-child(4)')).to_have_text(['3%','2%','3%','1%','3%','3%','—','—','1%','—'])
@@ -399,6 +409,7 @@ with sync_playwright() as p:
  page.reload()
  expect(page.locator('.pay-main')).to_be_visible()
  expect(page.locator('#pay-month')).to_have_value('2026-11')
+ check_agent_width()
  assert len(page.context.cookies())==2
  assert all(c['httpOnly'] and c['sameSite']=='Strict' for c in page.context.cookies())
  assert page.request.post(commission_url).status==401

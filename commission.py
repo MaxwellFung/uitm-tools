@@ -439,6 +439,15 @@ def individual_reason(line,replacements):
     return ''
 
 
+def makna_sale(line):
+    return (line['agent'].strip().upper()=='UI 888'
+            and line['customer'].strip().upper()=='KL-M011')
+
+
+def port_match_key(line):
+    return (line['invoice'].strip().upper(),line['date'],num(line['net']))
+
+
 def report(policy, lines, period, adjustments=(), *, plans=None):
     plans=initial_rules(policy) if plans is None else plans
     first=date.fromisoformat(period+'-01')
@@ -473,6 +482,15 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     excluded_docs=set()
     seen=set()
     parts=['Standard',*[r.name for r in plan.specials if r.enabled and (r.rep.kind!='off' or r.manager.kind!='off')],'Override']
+    # Pair at most one descriptive line per coded port, independent of SQL order.
+    # This is a reporting classification only. Retain the full settlement ledger.
+    lines=list(lines)
+    ports=defaultdict(int)
+    for raw in lines:
+        if (not raw.get('cancelled') and not raw.get('creditOnly') and makna_sale(raw)
+                and raw['invoice'].strip() and raw['principal'].strip().casefold()=='bard'
+                and raw['item'].strip() in {'8808060','8806060'}):
+            ports[port_match_key(raw)]+=1
     for raw in lines:
         d=date.fromisoformat(raw['date'])
         if d>end or raw.get('cancelled'):
@@ -496,8 +514,18 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         # special rules, volume tiers, overrides or annual incentives.
         excluded_reason='Excluded customer · '+line['customer'].strip().upper() if customer_excluded(line['customer']) else ''
         if agent!=boss and position(cfg,agent) is None and any(m==first for m,_ in movements):
-            record(('other',agent),excluded_reason)
-            other[agent]=sales[('other',agent),first]
+            bucket=agent
+            treatment=excluded_reason
+            if makna_sale(raw):
+                bucket='MAKNA'
+                match=port_match_key(raw)
+                if (not raw.get('creditOnly') and not raw['item'].strip() and not raw['principal'].strip()
+                        and raw.get('ledger')=='501-2000' and raw.get('project') in ('SUR','',None)
+                        and ports.get(match,0)>0):
+                    ports[match]-=1
+                    treatment='Paired Power Port description'
+            record(('other',bucket),treatment)
+            other[bucket]=sales[('other',bucket),first]
         if excluded_reason:
             reason=excluded_reason
             if invoice[1]:
@@ -710,7 +738,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     other_rows=[]
     codes=set(other)|{code.upper() for code in plan.ignored}
     for code in sorted(codes-rows.keys()):
-        other_rows.append(dict(agent=code,name=code or 'Unassigned',sales=other.get(code,0),
+        other_rows.append(dict(agent='UI 888' if code=='MAKNA' else code,name=code or 'Unassigned',sales=other.get(code,0),
                                salesOnly=True,salesLines=breakdown[('other',code)]))
     return dict(period=period,excludedCustomers=EXCLUDED_CUSTOMERS,otherSales=sorted(other.items()),
                 otherRows=other_rows,rows=list(rows.values()),notes=sorted(notes),pools=pools,

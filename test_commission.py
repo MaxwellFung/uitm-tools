@@ -244,6 +244,23 @@ class ReconciliationTests(TestCase):
         self.assertEqual([entry[-1] for entry in trail],[15000,6500,0])
         self.assertEqual([report(self.p,lines,'2026-'+m)['rows'][0]['total'] for m in ['10','11','12']],[0,189,0])
 
+    def test_ui_makna_reporting_and_credits(self):
+        self.p['nil'].append('UI 888')
+        port=dict(self.line,agent='UI 888',customer='KL-M011',item='8808060',
+                  payments=[],credits=[['2026-11-01',20,'CN']])
+        note=dict(port,line=2,item='',principal='',ledger='501-2000',project='SUR',credits=[])
+        other=dict(note,invoice='OTHER',customer='OTHER')
+        for lines in ([port,note,other],[other,note,port]):
+            result=report(self.p,lines,'2026-10')
+            self.assertEqual(dict(result['otherSales']),{'UI 888':90,'MAKNA':90})
+            self.assertEqual(result['rows'][-1]['sales'],90)
+            self.assertEqual(result['standardCollections'],0)
+            self.assertEqual(dict(report(self.p,lines,'2026-11')['otherSales']),{'MAKNA':-20})
+        for extra in (dict(note,line=3),dict(note,line=3,invoice='DIFFERENT'),
+                      dict(note,line=3,ledger='OTHER'),dict(note,line=3,project='OTHER')):
+            self.assertEqual(dict(report(self.p,[port,note,extra],'2026-10')['otherSales'])['MAKNA'],180)
+        self.assertEqual(dict(report(self.p,[note],'2026-10')['otherSales'])['MAKNA'],90)
+
     def test_sales_only_reconciliation_dates_and_subtotal(self):
         line=dict(self.line,agent='UI',credits=[['2026-10-20',15,'CN']],payments=[])
         result=report(self.p,[line],'2026-10')
