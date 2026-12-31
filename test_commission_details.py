@@ -125,7 +125,8 @@ class DetailsTests(TestCase):
         self.assertEqual([value(x+'5') for x in 'ABCD'],[num('-.88'),100,num('4.12'),0])
         self.assertEqual([value('B8'),value('B9')],[r['total'] for r in result['rows']])
         self.assertEqual(summary.find('.//{*}c[@r="B8"]/{*}f').text,'SUM(I8:O8)')
-        self.assertEqual(summary.find('{*}autoFilter').get('ref'),'A7:S9')
+        self.assertEqual(summary.find('{*}autoFilter').get('ref'),'A7:S10')
+        self.assertIn('Sales only',''.join(summary.find('.//{*}c[@r="H10"]').itertext()))
         self.assertEqual(value('E8'),2)
         self.assertEqual(value('F8'),num('.03'))
         detail=sheets['Invoice details']

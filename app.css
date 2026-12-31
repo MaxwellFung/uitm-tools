@@ -619,3 +619,6 @@ header h1{font-size:18px;color:var(--navy)}#stamp{margin-left:auto}
 #pay-lock h2 { color:var(--navy); }
 #pay-lock input { margin:0; width:100%; padding:12px; }
 #pay-lock-message { color:var(--wine); }
+
+.pay-scroll tfoot td {font-weight:700;color:var(--navy);background:#eef1fc;border-top:2px solid var(--line)}
+.pay-scroll tfoot td:first-child {position:static;max-width:none}

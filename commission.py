@@ -454,15 +454,16 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     other=defaultdict(int)
 
     def record(code,reason=''):
-        for (month,amount),ref in zip(movements,[line.get('creditOnly','')]+[c[2] for c in line['credits']]):
+        dates=[d]+[event[0] for event in line['credits']]
+        for day,(month,amount),ref in zip(dates,movements,[line.get('creditOnly','')]+[c[2] for c in line['credits']]):
             if not reason:
                 sales[code,month]+=amount
             if month==first:
                 doc=line['invoice']
                 if visible_invoice(doc):
-                    breakdown[code].append([doc,ref,agent,line['principal'],line['item'],amount,reason or 'Included',0 if reason else amount])
+                    breakdown[code].append([day.isoformat(),doc,ref,agent,line['principal'],line['item'],amount,reason or 'Included',0 if reason else amount])
                 else:
-                    breakdown[code].append(['SM (hidden)','','','','',amount,reason or 'Included',0 if reason else amount])
+                    breakdown[code].append([day.isoformat(),'SM (hidden)','','','','',amount,reason or 'Included',0 if reason else amount])
 
     annual=defaultdict(int)
     volumes=defaultdict(int)
@@ -493,8 +494,12 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         boss=cfg.people[-1].code.upper()
         # Keep an audit trail but never send excluded sales to settlement,
         # special rules, volume tiers, overrides or annual incentives.
-        if customer_excluded(line['customer']):
-            reason='Excluded customer · '+line['customer'].strip().upper()
+        excluded_reason='Excluded customer · '+line['customer'].strip().upper() if customer_excluded(line['customer']) else ''
+        if agent!=boss and position(cfg,agent) is None and any(m==first for m,_ in movements):
+            record(('other',agent),excluded_reason)
+            other[agent]=sales[('other',agent),first]
+        if excluded_reason:
+            reason=excluded_reason
             if invoice[1]:
                 excluded_docs.add(invoice[1])
             if agent!=boss and position(cfg,agent) is not None:
@@ -509,10 +514,6 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         grouped=cfg.year==2026 and boss=='CHEE SAN 181'
         if grouped:
             record(boss,group_reason(line))
-        if agent!=boss and (ignored or position(cfg,agent) is None):
-            for month,amount in movements:
-                if month==first:
-                    other[agent]+=amount
         if ignored:
             selected=[r for r in selected if r.agents and r.mode=='replace']
             if not selected:
@@ -706,7 +707,14 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         award=lookup(pool.steps,actual,pool.target) or 0
         pools.append([pool.name,pool.target,actual,pool.steps[-1][1],award])
     head=['Sales rep','Total RM',*parts,'Target','Sales','Achieved %','Earned %','Standard base','Pending RM','Excluded base','Adjustment']
-    return dict(period=period,excludedCustomers=EXCLUDED_CUSTOMERS,otherSales=sorted(other.items()),rows=list(rows.values()),notes=sorted(notes),pools=pools,standardCollections=standard_collections,
+    other_rows=[]
+    codes=set(other)|{code.upper() for code in plan.ignored}
+    for code in sorted(codes-rows.keys()):
+        other_rows.append(dict(agent=code,name=code or 'Unassigned',sales=other.get(code,0),
+                               salesOnly=True,salesLines=breakdown[('other',code)]))
+    return dict(period=period,excludedCustomers=EXCLUDED_CUSTOMERS,otherSales=sorted(other.items()),
+                otherRows=other_rows,rows=list(rows.values()),notes=sorted(notes),pools=pools,
+                standardCollections=standard_collections,
                 policy=plan.model_dump(mode='json'),head=head,detailHead=DETAIL,parts=parts,
                 invoiceYears=sorted(invoice_years,reverse=True))
 
@@ -738,7 +746,7 @@ def _summary(result):
     sheet.line('Totals cover calculated amounts only. Check the review items below before payment.')
     sheet.header(['Sales rep','Total RM','Sales','Target','Achieved','Rate','Pending RM','Status',
                   *parts,'Adjustment','Standard base','Excluded base','Agent code','SM included'],
-                 count=len(people),freeze_columns=1)
+                 count=len(people)+len(result.get('otherRows',[])),freeze_columns=1)
     adjustment_col = excel_column(9+len(parts))
     for n,r in enumerate(people,first):
         status = 'Inactive' if r.get('inactive') else 'Review' if r['issues'] else 'Targets only' if result.get('future') else 'Calculated'
@@ -748,6 +756,9 @@ def _summary(result):
                    r['agent'],'Yes' if r.get('hiddenSM') else 'No'],
                   ['text','strong','money','money','ratio','percent','money',
                    'flag' if r['issues'] else 'status',*['money']*(len(parts)+3)])
+    for r in result.get('otherRows',[]):
+        sheet.row([r['name'],None,r['sales'],None,None,None,None,'Sales only',
+                   *[None]*(len(parts)+3),r['agent']],['text','money','money'])
     if any(r['issues'] for r in people):
         sheet.section('Items to review')
         for r in people:

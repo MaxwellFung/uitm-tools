@@ -191,10 +191,10 @@ with sync_playwright() as p:
  expect(page.locator('#manage-rules')).to_be_hidden()
  page.fill('#pay-secret','test-commission')
  page.press('#pay-secret','Enter')
- expect(page.locator('.pay-main tbody tr')).to_have_count(9)
+ expect(page.locator('.pay-main tbody tr')).to_have_count(10)
  expect(page.locator('.pay-banner')).to_contain_text('Sample transactions')
  assert page.locator('.pay-main th').all_text_contents()[:5]==['Sales rep','Sales / target (RM)','Achieved','Commission rate','Total RM']
- expect(page.locator('.pay-main tbody td:nth-child(4)')).to_have_text(['3%','2%','3%','1%','3%','3%','—','—','1%'])
+ expect(page.locator('.pay-main tbody td:nth-child(4)')).to_have_text(['3%','2%','3%','1%','3%','3%','—','—','1%','—'])
  cells=page.locator('.pay-main tbody tr').first.locator('td')
  actual,target=[float(v.replace(',','')) for v in cells.nth(1).inner_text().split(' / ')]
  assert cells.nth(2).inner_text().strip()==f'{actual/target*100:.2f}'.rstrip('0').rstrip('.')+'%'
@@ -231,7 +231,7 @@ with sync_playwright() as p:
  expect(eligibility).to_have_js_property('open',True)
  page.select_option('#pay-month','2026-11')
  expect(eligibility).to_have_js_property('open',False)
- expect(page.locator('.pay-main tbody tr')).to_have_count(9)
+ expect(page.locator('.pay-main tbody tr')).to_have_count(10)
  with page.expect_download() as download:page.click('#pay-export')
  with ZipFile(download.value.path()) as book:
   summary=book.read('xl/worksheets/sheet1.xml').decode()
@@ -344,7 +344,7 @@ with sync_playwright() as p:
  expect(page.locator('#pay-month option')).to_have_count(24)
  page.click('#rules-close')
  page.select_option('#pay-month','2026-11')
- expect(page.locator('.pay-main tbody tr')).to_have_count(9)
+ expect(page.locator('.pay-main tbody tr')).to_have_count(10)
  expect(page.locator('.pay-main')).not_to_contain_text('Equipment incentive')
  page.locator('.pay-rules summary').last.click()
  expect(page.locator('.pay-rules details').last).to_have_attribute('open','')
@@ -386,6 +386,33 @@ with sync_playwright() as p:
  page.click('[href="#forecast"]')
  assert not page.locator('#sidebar').is_visible()
  assert page.evaluate('document.body.scrollWidth<=innerWidth')
- page.click('#logout');assert page.locator('#key').is_visible()
+ page.reload()
+ expect(page.locator('#board')).to_be_visible()
+ page.click('#navigation-toggle')
+ page.click('[href="#commission"]')
+ expect(page.locator('#pay-lock')).to_be_visible()
+ page.fill('#pay-secret','test-commission')
+ page.press('#pay-secret','Enter')
+ expect(page.locator('.pay-main')).to_be_visible()
+ page.select_option('#pay-month','2026-11')
+ expect(page.locator('#pay-month')).to_be_enabled()
+ page.reload()
+ expect(page.locator('.pay-main')).to_be_visible()
+ expect(page.locator('#pay-month')).to_have_value('2026-11')
+ assert len(page.context.cookies())==2
+ assert all(c['httpOnly'] and c['sameSite']=='Strict' for c in page.context.cookies())
+ assert page.request.post(commission_url).status==401
+ page.locator('.pay-main button').last.click()
+ expect(page.locator('.pay-detail')).to_contain_text('Sales only')
+ page.locator('.pay-detail summary').first.click()
+ expect(page.locator('.pay-detail tbody td').first).to_have_text('2026-11-02')
+ expect(page.locator('.pay-detail tfoot')).to_contain_text('Subtotal')
+ expect(page.locator('.pay-detail tfoot td').last).to_have_text('50,000.00')
+ with page.expect_response('**/api/logout') as logged_out:
+  page.click('#logout')
+ assert logged_out.value.status==204
+ page.reload()
+ expect(page.locator('#key')).to_be_enabled()
+ assert page.locator('#login').is_visible() and not page.context.cookies()
  b.close()
 server.should_exit=True

@@ -244,6 +244,17 @@ class ReconciliationTests(TestCase):
         self.assertEqual([entry[-1] for entry in trail],[15000,6500,0])
         self.assertEqual([report(self.p,lines,'2026-'+m)['rows'][0]['total'] for m in ['10','11','12']],[0,189,0])
 
+    def test_sales_only_reconciliation_dates_and_subtotal(self):
+        line=dict(self.line,agent='UI',credits=[['2026-10-20',15,'CN']],payments=[])
+        result=report(self.p,[line],'2026-10')
+        extra={r['agent']:r for r in result['otherRows']}
+        self.assertEqual(extra['TENDER 999']['sales'],0)
+        lines=extra['UI']['salesLines']
+        self.assertEqual([row[0] for row in lines],['2026-10-07','2026-10-20'])
+        self.assertEqual(sum(row[-1] for row in lines),75)
+        self.assertEqual(extra['UI']['sales'],75)
+        self.assertEqual(result['standardCollections'],0)
+
     def test_group_target_is_separate_from_payment(self):
         lines=[dict(self.line,invoice=customer,customer=customer,agent='UI',principal='DIAGAST')
                for customer in ['S-R025','KL-D003']]

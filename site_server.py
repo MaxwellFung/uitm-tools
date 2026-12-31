@@ -28,8 +28,38 @@ sessions = {}
 attempts = deque()
 login_lock = Lock()
 
+def browser(request):
+    return request.headers.get('x-uitm-client')=='portal'
+
+
+def cookie_name(name):
+    return name if is_demo() else '__Host-'+name
+
+
+def cookie(response,name,value,seconds):
+    response.set_cookie(cookie_name(name),value,max_age=seconds,secure=not is_demo(),
+                        httponly=True,samesite='strict',path='/')
+
+
+@app.get('/api/session')
+def session_state(request:Request):
+    if not browser(request):
+        raise HTTPException(403)
+    try:
+        token=authorize(request)
+    except HTTPException:
+        return {'active':False}
+    remaining=0
+    try:
+        authorize_commission(request,token)
+        remaining=max(0,int(commission_sessions[token][1]-monotonic()))
+    except (HTTPException,KeyError):
+        pass
+    return {'active':True,'seconds':remaining}
+
+
 @app.post('/api/login')
-def login(request: Request):
+def login(request: Request,response:Response):
     supplied = request.headers.get('x-website-password','')
     with login_lock:
         now = monotonic()
@@ -46,19 +76,30 @@ def login(request: Request):
                 commission_sessions.pop(token,None)
         token=secrets.token_urlsafe(32)
         sessions[token]=now+8*3600
+        if browser(request):
+            cookie(response,'uitm',token,8*3600)
+            cookie(response,'uitm-pay','',0)
+            return {'active':True}
         return {'token':token}
 
 def authorize(request:Request):
     token=request.headers.get('authorization','').removeprefix('Bearer ')
+    if browser(request):
+        token=request.cookies.get(cookie_name('uitm'),'')
     if sessions.get(token,0)<=monotonic():
         raise HTTPException(401,'Sign in again')
     return token
 
 @app.post('/api/logout')
-def logout(token=Depends(authorize)):
+def logout(request:Request,token=Depends(authorize)):
     sessions.pop(token,None)
     commission_sessions.pop(token,None)
-    return Response(status_code=204)
+    response=Response(status_code=204)
+    if browser(request):
+        cookie(response,'uitm','',0)
+    if browser(request):
+        cookie(response,'uitm-pay','',0)
+    return response
 
 @app.middleware('http')
 async def headers(request,call_next):
@@ -202,7 +243,7 @@ def commission_record():
 
 
 @app.post('/api/commission/unlock')
-def unlock_commission(request:Request,token=Depends(authorize)):
+def unlock_commission(request:Request,response:Response,token=Depends(authorize)):
     supplied=request.headers.get('x-commission-password','')
     with commission_lock:
         now=monotonic()
@@ -220,12 +261,21 @@ def unlock_commission(request:Request,token=Depends(authorize)):
             raise HTTPException(403,'Check the Commission password.')
         ticket=secrets.token_urlsafe(32)
         commission_sessions[token]=(ticket,now+COMMISSION_TTL,record)
+        if browser(request):
+            cookie(response,'uitm-pay',ticket,COMMISSION_TTL)
+            return {'seconds':COMMISSION_TTL}
         return {'ticket':ticket,'seconds':COMMISSION_TTL}
+
+
+def commission_ticket(request):
+    if browser(request):
+        return request.cookies.get(cookie_name('uitm-pay'),'')
+    return request.headers.get('x-commission-ticket','')
 
 
 def authorize_commission(request:Request,token=Depends(authorize)):
     grant=commission_sessions.get(token)
-    supplied=request.headers.get('x-commission-ticket','')
+    supplied=commission_ticket(request)
     if (not grant or grant[1]<=monotonic() or not supplied.isascii()
             or not secrets.compare_digest(grant[0],supplied) or grant[2]!=commission_record()):
         raise HTTPException(403,'Unlock Commission to continue.')
@@ -236,9 +286,12 @@ def authorize_commission(request:Request,token=Depends(authorize)):
 def lock_commission(request:Request,token=Depends(authorize)):
     with commission_lock:
         grant=commission_sessions.get(token)
-        if grant and grant[0]==request.headers.get('x-commission-ticket'):
+        if grant and grant[0]==commission_ticket(request):
             commission_sessions.pop(token,None)
-    return Response(status_code=204)
+    response=Response(status_code=204)
+    if browser(request):
+        cookie(response,'uitm-pay','',0)
+    return response
 
 
 @app.post('/api/commission',dependencies=[Depends(authorize_commission)])

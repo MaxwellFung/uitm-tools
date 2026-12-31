@@ -25,7 +25,7 @@ function signout(){
  resetPlanning();
  navigation(!compact.matches);
  $('sidebar').querySelector('details').open=false;
- if(key)fetch('/api/logout',{method:'POST',headers:{Authorization:'Bearer '+key},keepalive:true,redirect:'error'}).catch(()=>{});
+ if(key)fetch('/api/logout',{method:'POST',headers:{'X-UITM-Client':'portal'},keepalive:true,redirect:'error'}).catch(()=>{});
  seq++;data=null;key='';$('key').value='';$('rows').replaceChildren();$('head').replaceChildren();
  $('board').hidden=true;$('login').hidden=false;$('error').textContent='';$('search').value='';$('review').checked=false;
  $('key').focus();
@@ -69,7 +69,7 @@ async function request(format='json'){
  const args=new URLSearchParams({lookback:$('months').value,fmt:format,search:$('search').value,review:$('review').checked});
  if(!exporting){$('stamp').textContent='Updating…';$('error').textContent='';$('notice').textContent=''}
  try{
- const res=await fetch('/api/forecast?'+args,{headers:{Authorization:'Bearer '+key},cache:'no-store',redirect:'error'});
+ const res=await fetch('/api/forecast?'+args,{headers:{'X-UITM-Client':'portal'},cache:'no-store',redirect:'error'});
  if(id!==seq)return;
  if(res.status===401){signout();$('error').textContent='Session expired. Sign in again.';return}
  if(!res.ok)throw Error();
@@ -101,11 +101,11 @@ $('login').onsubmit=async e=>{
  $('login-status').textContent='Signing in…';
  $('error').textContent='';
  try{
-  const pending=fetch('/api/login',{method:'POST',headers:{'X-Website-Password':input.value},redirect:'error',cache:'no-store'});
+  const pending=fetch('/api/login',{method:'POST',headers:{'X-UITM-Client':'portal','X-Website-Password':input.value},redirect:'error',cache:'no-store'});
   input.value='';
   const res=await pending;
   if(!res.ok){$('error').textContent=res.status===429?'Wait a minute before trying again.':'Check the website password.';return}
-  key=(await res.json()).token;
+  key=true;
   $('login-status').textContent='Loading forecast…';
   await request();
  }catch{$('error').textContent='Cannot reach the website. Try again.'}
@@ -124,7 +124,7 @@ setInterval(()=>{
  if(!key||document.hidden||$('board').hidden||!$('commission').hidden)return;
  if($('planning').hidden)request();else loadPlan();
 },300000);
-window.addEventListener('pagehide',signout);
+window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
 
 const tabs=[...document.querySelectorAll('.mode-button')];
 const money=new Intl.NumberFormat('en-AU',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -139,7 +139,11 @@ function showSource(snapshot){
  $('source-products').textContent=fmt.format(snapshot.rows.length);
  $('source-name').textContent=snapshot.source||'AutoCount';
 }
+function remember(view){
+ try{sessionStorage.setItem('uitm-view',JSON.stringify(view))}catch{}
+}
 function selectTab(tab){
+ remember({tab:tab.hash,period:payPeriod});
  const planning=tab.hash==='#planning';
  for(const link of tabs){
   $(link.hash.slice(1)).hidden=link!==tab;
@@ -253,7 +257,7 @@ async function loadPlan(exporting=false){
    search:$('plan-search').value,revision:plan?.revision||''};
  try{
   const res=await fetch('/api/planning'+(exporting?'?export=true':''),{
-   method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+   method:'POST',headers:{'X-UITM-Client':'portal','Content-Type':'application/json'},
    body:JSON.stringify(options),redirect:'error',cache:'no-store'});
   if(id!==planSeq)return;
   if(res.status===401){signout();$('error').textContent='Session expired. Sign in again.';return}
@@ -290,7 +294,7 @@ let paySeq=0, payPeriod='';
 const payMonth=$('pay-month'), payContent=$('pay-content'), payExport=$('pay-export');
 let payTicket='',payTimer;
 function payHeaders(){
- return {Authorization:'Bearer '+key,'X-Commission-Ticket':payTicket};
+ return {'X-UITM-Client':'portal'};
 }
 function clearCommission(){
  paySeq++;clearTimeout(payTimer);
@@ -312,14 +316,14 @@ $('pay-lock').onsubmit=async e=>{
  button.disabled=true;message.textContent='Unlocking…';
  try{
   const pending=fetch('/api/commission/unlock',{method:'POST',redirect:'error',cache:'no-store',
-   headers:{Authorization:'Bearer '+key,'X-Commission-Password':input.value}});
+   headers:{'X-UITM-Client':'portal','X-Commission-Password':input.value}});
   input.value='';
   const response=await pending;
   const result=await response.json();
   if(id!==paySeq)return;
   if(response.status===401){signout();return}
   if(!response.ok){message.textContent=result.detail||'Unable to unlock Commission.';input.focus();return}
-  payTicket=result.ticket;
+  payTicket=true;
   payTimer=setTimeout(clearCommission,result.seconds*1000);
   $('pay-lock').hidden=true;$('pay-panel').hidden=false;
   loadCommission();
@@ -357,6 +361,7 @@ async function loadCommission(exporting=false){
   const result=await response.json();if(id!==paySeq)return;
   stage='display';
   payPeriod=result.period;
+  remember({tab:'#commission',period:payPeriod});
   payMonth.replaceChildren(...result.months.map(m=>new Option(
     new Date(m+'-01T00:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'}),m)));
   payMonth.value=payPeriod;status.textContent='';
@@ -384,6 +389,16 @@ function payTable(head,rows){
 function paySection(title,...contents){
  const details=node('details');details.append(node('summary',title),...contents);return details;
 }
+function reconciliation(r){
+ const wrap=payTable(['Date','Invoice','Credit note','Agent','Principal','Item','Net RM',r.salesOnly?'Treatment':'Target treatment','Counted RM'],r.salesLines);
+ const foot=wrap.firstChild.createTFoot().insertRow();
+ const label=foot.insertCell();label.colSpan=6;label.textContent='Subtotal';
+ foot.insertCell().textContent=amount(r.salesLines.reduce((sum,line)=>sum+line[6],0));
+ foot.insertCell();
+ foot.insertCell().textContent=amount(r.sales);
+ return paySection('Sales reconciliation · RM '+amount(r.sales),
+  node('p','Dates show when each invoice or credit note was issued. Net includes all lines. Counted matches the sales figure above.'),wrap);
+}
 function drawCommission(result){
  const {policy:p,rows,period}=result;
  const sum=k=>rows.reduce((s,r)=>s+r[k],0);
@@ -398,13 +413,12 @@ function drawCommission(result){
   const box=node('div');box.append(node('span',label),node('strong',value));metrics.append(box);
  }
  payContent.append(banner,metrics);
- if(result.otherSales?.length)payContent.append(paySection('Other sales by agent',node('p','Net sales for excluded or unmapped agents. These can overlap with manager sales.'),payTable(['Agent','Sales RM'],result.otherSales)));
  if(result.notes.length)payContent.append(paySection('Report notes ('+result.notes.length+')',...result.notes.map(n=>node('p',n))));
  const detail=node('div');detail.className='pay-detail';detail.hidden=true;
  const buttons=[];
  // Keep the export's sales and target numeric. Combine them only in the dashboard.
  const headings=['Sales rep','Sales / target (RM)','Achieved','Commission rate','Total RM',...result.parts,...result.head.slice(-4)];
- const table=payTable(headings,rows.map(r=>{
+ const table=payTable(headings,[...rows,...(result.otherRows||[])].map(r=>{
   const btn=node('button',r.name);buttons.push(btn);btn.setAttribute('aria-expanded','false');
   btn.onclick=()=>{
    const open=btn.getAttribute('aria-expanded')==='false';
@@ -414,14 +428,16 @@ function drawCommission(result){
    const close=node('button','Close');close.onclick=()=>{btn.click();btn.focus({preventScroll:true})};
    const heading=node('div');heading.className='pay-bar';
    heading.append(node('h3',r.name+' · '+r.agent),close);
+   if(r.salesOnly){
+    detail.replaceChildren(heading,node('p','Sales only. This code has no individual target or commission. Its sales may also appear in group totals.'),reconciliation(r));
+    return;
+   }
    const parts=Object.entries({...r.parts,Adjustment:r.adjustment}).filter(([,v])=>v)
     .map(([k,v])=>k+' '+amount(v)).join(' + ');
    detail.replaceChildren(heading,node('strong',(parts||'No calculated payments')+' = RM '+amount(r.total)));
    const explain=r.inactive?'Inactive · sales shown for reference only':r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+fmt.format(r.rate)+'% earned this month';
    detail.append(node('p',explain+'. The invoice month sets the rate. Commission is released once the entire invoice clears. Pending RM is an estimate.'));
-   if(r.salesLines?.length)detail.append(paySection('Sales reconciliation · RM '+amount(r.sales),
-    node('p','Invoice and credit activity for this month. Receipts below determine payout timing.'),
-    payTable(['Invoice','Credit note','Agent','Principal','Item','Net RM','Target treatment','Counted RM'],r.salesLines)));
+   if(r.salesLines?.length)detail.append(reconciliation(r));
    const trails=Object.entries(r.settlements||{});
    if(trails.length){
     const pick=node('select'),history=node('div');
@@ -443,6 +459,7 @@ function drawCommission(result){
     select.onchange();detail.append(select,entries);
    }
   };
+  if(r.salesOnly)return [btn,amount(r.sales)+' / No target','—','—','Sales only',...Array(headings.length-5).fill('—')];
   const sales=node('span',amount(r.sales)+' / ');
   sales.append(node('strong',r.inactive?'Inactive':r.target==null?'Target pending':amount(r.target)));
   const achieved=node('span',r.pct==null?'—':display(r.pct)+'%');
@@ -1076,3 +1093,37 @@ function scopeSummary(r){
   pane.append(ctrl('div','re-notice','Publishing recalculates all '+plan.year+' invoices, including past reports and later collections. This changes the website and exports for everyone. No payments are sent.'));
  }
 })();
+
+
+async function restoreSession(){
+ const button=$('login').querySelector('button');
+ button.disabled=$('key').disabled=true;
+ $('login-status').textContent='Checking session…';
+ try{
+  const res=await fetch('/api/session',{headers:payHeaders(),cache:'no-store',redirect:'error'});
+  if(!res.ok)return;
+  const state=await res.json();
+  if(!state.active)return;
+  key=true;
+  let view;
+  try{view=JSON.parse(sessionStorage.getItem('uitm-view'))}catch{}
+  $('login-status').textContent='Loading forecast…';
+  await request();
+  if(!key||!data)return;
+  const tab=tabs.find(t=>t.hash===view?.tab&&!t.hidden);
+  if(!tab)return;
+  payPeriod=view.period||'';
+  selectTab(tab);
+  if(tab.hash==='#commission'&&state.seconds>0){
+   payTicket=true;
+   payTimer=setTimeout(clearCommission,state.seconds*1000);
+   $('pay-lock').hidden=true;$('pay-panel').hidden=false;
+   loadCommission();
+  }
+ }catch{$('error').textContent='Could not restore session. Sign in again.'}
+ finally{
+  button.disabled=$('key').disabled=false;
+  $('login-status').textContent='Sign in';
+ }
+}
+restoreSession();
