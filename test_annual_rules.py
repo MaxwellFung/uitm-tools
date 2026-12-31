@@ -10,7 +10,7 @@ import json
 
 from pydantic import ValidationError
 from fastapi import HTTPException
-from commission import AnnualRules,initial_rules,report,workbook
+from commission import AnnualRules,initial_rules,report,workbook,num
 import site_server as server
 
 
@@ -57,7 +57,7 @@ class AnnualTests(TestCase):
 
     def test_invoice_number_exclusion(self):
         doc='XX-nPsI2604-004'
-        line=dict(self.invoice,invoice=doc,credits=[['2026-12-21',10,'NPSCN-1']])
+        line=dict(self.invoice,invoice=doc,credits=[['2026-12-21',10,'CN-1']])
         extra=dict(line,line=2,agent='TENDER 999',item='MS 001',customer='C')
         change=dict(invoice=doc,agent='A',period='2026-12',amount=11)
         result=report(self.policy,[line,extra],'2026-12',[change],plans=self.plans)
@@ -68,11 +68,54 @@ class AnnualTests(TestCase):
         self.assertEqual(dict(result['otherSales'])['Sea Snake'],0)
         self.assertEqual(result['pools'][0][2],0)
         self.assertEqual(self.calculate(invoice='NPS-2',item='NPSI')['rows'][0]['total'],3)
-        self.assertEqual(self.calculate(invoice='',creditOnly='NPSCN-1',payments=[])['rows'][0]['sales'],-100)
+        self.assertEqual(self.calculate(invoice='',creditOnly='CN-1',payments=[])['rows'][0]['sales'],-100)
         self.rules['salesRules']['excludedInvoiceText']=[]
         self.assertEqual(self.calculate(invoice=doc)['rows'][0]['total'],3)
         self.rules['salesRules']['excludedInvoiceText']=['custom']
         self.assertEqual(self.calculate(invoice='CUSTOM-1')['rows'][0]['sales'],0)
+
+    def test_configurable_credit_exclusion(self):
+        self.rules['salesRules'].pop('excludedCreditText')
+        data=dict(invoice='',creditOnly='X-nPsCn-01',payments=[],live=True)
+        result=self.calculate(**data)
+        for row in result['rows']:
+            self.assertEqual((row['sales'],row['total'],row['details']),(0,0,[]))
+            self.assertEqual(row['salesLines'][0][-2:],['Excluded credit note · NPSCN',0])
+        self.assertFalse(result['notes'])
+        self.assertEqual(dict(self.calculate(agent='UI 888',**data)['otherSales'])['UI 888'],0)
+        self.rules['salesRules']['excludedCreditText']=[]
+        self.assertEqual(self.calculate(**data)['rows'][0]['sales'],-100)
+        self.rules['salesRules']['excludedCreditText']=['new','CN-01']
+        self.assertEqual(self.calculate(**data)['rows'][0]['sales'],0)
+        self.assertEqual(self.calculate(invoice='NEW',creditOnly='CN-02',payments=[])['rows'][0]['sales'],-100)
+
+    def test_live_credit_reference_and_preview(self):
+        from datetime import date
+        from commission import live_source
+        record=('',date(2026,12,1),'B','A',None,'Demo','Demo',None,None,None,None,
+                None,123,40,None,0,'NPSCN-1','CN')
+        source=live_source([record],self.policy,'2026-12','2026-12',self.plans)
+        def simulate():
+            return report(self.policy,source['lines'],'2026-12',plans=self.plans)
+        self.assertFalse(source['notes'] or simulate()['notes'])
+        self.assertEqual(simulate()['rows'][0]['sales'],0)
+        self.plans[2026].salesRules.excludedCreditText=[]
+        self.assertEqual(simulate()['rows'][0]['sales'],-40)
+        self.assertTrue(simulate()['notes'])
+
+    def test_excluded_linked_credit_does_not_pay_or_reverse(self):
+        credits=[['2026-12-20',10,'NPSCN-1'],['2026-12-21',5,'CN-2']]
+        result=self.calculate(credits=credits)
+        self.assertEqual(result['rows'][0]['rate'],2)  # RM95 on a RM100 target
+        self.assertEqual(result['rows'][0]['total'],num('1.90'))
+        self.assertEqual(result['pools'][0][2],95)
+        for row in result['rows']:
+            self.assertEqual(row['sales'],95)
+            self.assertEqual(sum(x[-1] for x in row['salesLines']),95)
+        partial=dict(credits=credits,payments=[['2026-12-15',85]])
+        self.assertEqual(self.calculate(**partial)['rows'][0]['total'],0)
+        self.rules['salesRules']['excludedCreditText']=[]
+        self.assertEqual(self.calculate(**partial)['rows'][0]['total'],num('1.70'))
 
     def test_sales_split_does_not_change_commission(self):
         tender=dict(agent='TENDER 999',customer='C',item='MS 001')

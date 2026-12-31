@@ -147,6 +147,7 @@ class SalesRules(Settings):
     excludedCustomers:Codes=list(EXCLUDED_CUSTOMERS)
     excludedProducts:Codes=[]
     excludedInvoiceText:Codes=['NPSI']
+    excludedCreditText:Codes=['NPSCN']
     settlement:Literal['invoice','receipts']='invoice'
     reviewAdvances:bool=False
     allowMissingCost:bool=False
@@ -516,9 +517,13 @@ def customer_excluded(customer,settings=None):
     return contains(settings.excludedCustomers if settings else EXCLUDED_CUSTOMERS,customer.strip())
 
 
+def document_match(number,terms):
+    folded=(number or '').casefold()
+    return next((term for term in terms if term.casefold() in folded),None)
+
+
 def invoice_exclusion(number,settings):
-    folded=number.casefold()
-    return next((term for term in settings.excludedInvoiceText if term.casefold() in folded),None)
+    return document_match(number,settings.excludedInvoiceText)
 
 
 def classification_matches(rule,line):
@@ -593,10 +598,10 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         count_credit=bool(reason and filters and any(
             f.enabled and f.name==reason and f.countCredits and classification_matches(f,line)
             for f in filters))
-        dates=[d]+[event[0] for event in line['credits']]
-        for day,(month,amount),ref in zip(dates,movements,[line.get('creditOnly','')]+[c[2] for c in line['credits']]):
-            count=not reason or (amount<0 and count_credit)
-            treatment='Credit included' if count and reason else reason or 'Included'
+        for day,amount,ref,excluded in audit:
+            month=day.replace(day=1)
+            count=not excluded and (not reason or (amount<0 and count_credit))
+            treatment=excluded or ('Credit included' if count and reason else reason or 'Included')
             if count:
                 sales[code,month]+=amount
             if month==first:
@@ -645,23 +650,42 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         if ident in seen or line['net']<=0:
             raise ValueError('Duplicate line or nonpositive base')
         seen.add(ident)
+        # Keep ignored credits visible without letting them settle the invoice,
+        # reverse an earlier payout, or reduce volume and annual incentives.
+        settings=cfg.salesRules
+        standalone=line.get('creditOnly','')
+        credit_marker=document_match(standalone,settings.excludedCreditText)
+        audit=[(d,-line['net'] if standalone else line['net'],standalone,'')]
+        line['credits']=[]
+        for day,value,ref in raw.get('credits',[]):
+            when=date.fromisoformat(day)
+            if when>end:
+                continue
+            terms=plans.get(when.year,cfg).salesRules.excludedCreditText
+            match=document_match(ref,terms)
+            if match:
+                audit.append((when,-num(value),ref,'Excluded credit note · '+match))
+            else:
+                line['credits'].append((day,value,ref))
         line['credits']=credit_events(line,end)
-        movements=[(d.replace(day=1),-line['net'] if line.get('creditOnly') else line['net'])]
-        movements.extend((when.replace(day=1),-value) for when,value,_ in line['credits'])
+        audit.extend((when,-value,ref,'') for when,value,ref in line['credits'])
+        audit.sort(key=lambda entry:entry[0])
+        movements=[(when.replace(day=1),amount) for when,amount,_,excluded in audit if not excluded]
         agent=line['agent'].upper()
         boss=cfg.people[-1].code.upper()
         # Keep an audit trail but never send excluded sales to settlement,
         # special rules, volume tiers, overrides or annual incentives.
-        settings=cfg.salesRules
         marker=invoice_exclusion(line['invoice'] or line.get('originalInvoice',''),settings)
         excluded_reason=''
         if marker:
             excluded_reason='Excluded invoice · '+marker
+        elif credit_marker:
+            excluded_reason='Excluded credit note · '+credit_marker
         elif customer_excluded(line['customer'],settings):
             excluded_reason='Excluded customer · '+line['customer'].strip().upper()
         elif contains(settings.excludedProducts,line['item']):
             excluded_reason='Excluded product · '+line['item']
-        if agent!=boss and position(cfg,agent) is None and any(m==first for m,_ in movements):
+        if agent!=boss and position(cfg,agent) is None and any(when>=first for when,_,_,_ in audit):
             bucket=agent
             treatment=excluded_reason
             split=split_map.get(id(raw))
@@ -681,9 +705,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
             other[bucket]=sales[('other',bucket),first]
         if excluded_reason:
             reason=excluded_reason
-            if marker and invoice[1]:
-                excluded_docs.add(invoice[1])
-            elif customer_excluded(line['customer'],settings) and invoice[1]:
+            if (marker or customer_excluded(line['customer'],settings)) and invoice[1]:
                 excluded_docs.add(invoice[1])
             if not marker and not line.get('creditOnly'):
                 invoices[invoice].append(line)
@@ -693,6 +715,8 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
             continue
         if not line.get('creditOnly'):
             invoices[invoice].append(line)
+        if standalone and line.get('live') and d>=first:
+            notes.add(f'{standalone} · No linked invoice. Check commission reversal and agent assignment.')
         rental=line.get('rental') or contains(cfg.rentals,line['item'])
         selected=[r for r in cfg.specials if matches_rule(r,line,bool(rental))]
         ignored=contains(cfg.ignored,agent)
@@ -1062,6 +1086,7 @@ def _eligibility(sheet, plan, label):
     sheet.section(f'{plan.year} exclusions and rental products')
     for title,codes in [('Sales-only agent codes',plan.ignored),('Inactive reps',plan.salesRules.inactive),
                         ('Exclude invoice numbers containing',plan.salesRules.excludedInvoiceText),
+                        ('Exclude credit note numbers containing',plan.salesRules.excludedCreditText),
                         ('Excluded products',plan.salesRules.excludedProducts),('Zero cost allowed',plan.salesRules.zeroCostProducts),('Customers excluded from standard override',plan.noOverride),
                         ('Rental products',plan.rentals),('Verify rental status',plan.uncertain)]:
         sheet.line(f"{title}   {', '.join(codes) or 'None'}",'text')
@@ -1215,7 +1240,9 @@ def live_source(records, policy, period, current, plans=None):
     standalone=[]
     for ident,day,ref,customer,agent,item,principal,value,allocation in credits:
         cfg=(plans or {}).get(int(day[:4]))
-        excluded=customer_excluded(customer,cfg.salesRules if cfg else None) or invoice_exclusion(ident[0],cfg.salesRules if cfg else SalesRules())
+        settings=cfg.salesRules if cfg else SalesRules()
+        excluded=(customer_excluded(customer,settings) or invoice_exclusion(ident[0],settings)
+                  or document_match(ref,settings.excludedCreditText))
         line=lines.get(ident)
         if (line and line['customer'].casefold()==customer.casefold()
                 and day>=line['date'] and value and value>0):
@@ -1226,8 +1253,6 @@ def live_source(records, policy, period, current, plans=None):
             standalone.append(dict(invoice='',originalInvoice=ident[0],line=allocation,creditOnly=ref,date=day,
                                    customer=customer,agent=agent,item=item,principal=principal,
                                    net=num(value),payments=[],credits=[],cost=None,live=True))
-            if day[:7]==until and not excluded:
-                notes.add(f'{ref} · No linked invoice. Check commission reversal and agent assignment.')
         elif not excluded:
             notes.add(f'{ref} · Cannot match credit to an invoice or sales agent. Review before payout.')
     return dict(months=sorted(months),lines=[*lines.values(),*standalone],notes=sorted(notes))

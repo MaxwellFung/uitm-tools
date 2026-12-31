@@ -497,6 +497,7 @@ function drawCommission(result){
    node('p','Invoice-month rates apply to later collections. Unpaid and low-margin standard sales count toward the monthly target. Credits reduce sales in the credit-note month. Only excess commission already earned is reversed.'),
    node('p','Customers excluded from sales achievement and all commissions · '+list(result.excludedCustomers||[])),
    node('p','Exclude invoice numbers containing · '+list(p.salesRules.excludedInvoiceText)),
+   node('p','Exclude credit note numbers containing · '+list(p.salesRules.excludedCreditText)),
    node('p','Excluded products · '+list(p.salesRules.excludedProducts)+'. Inactive reps · '+list(p.salesRules.inactive)),
    node('p','Sales-only agents · '+list(p.ignored)+'. Explicit replacement rules for these agents can pay the manager. Manager override exclusions · '+list(p.noOverride)),
    node('p','Rental codes · '+list(p.rentals)+'. Verify rental status · '+list(p.uncertain))),
@@ -919,7 +920,7 @@ function scopeSummary(r){
   }
   const names=plan.increases.map(x=>x.name+' +'+x.percent+'%');
   item('terms','Payment eligibility',plan.gp+'% minimum margin · '+plan.window+' months · '+(plan.full?'Full settlement':'By receipt'));
-  item('exclusions','Exclusions & agent status','Invoice numbers, products, customers, inactive reps and sales-only agent codes');
+  item('exclusions','Exclusions & agent status','Invoices, credit notes, products, customers and agent status');
   item('split','Sales-only categories','Separate '+plan.salesRules.splits.filter(r=>r.enabled).map(r=>r.name).join(', ')+' from agent totals');
   item('individual','Individual sales rules','Choose which lines count toward each rep’s target');
   item('group','Manager sales rules','Group principals, projects, products and exceptions');
@@ -961,6 +962,8 @@ function scopeSummary(r){
    ctrl('div','re-card',node('h4','Exclude from all sales targets and payouts'),
     tags('Exclude invoice numbers containing',s,'excludedInvoiceText','None'),
     hint('Any match anywhere in the invoice number excludes the entire invoice and linked credits for every agent. Case is ignored. Clear the field to disable.'),
+    tags('Exclude credit note numbers containing',s,'excludedCreditText','None'),
+    hint('Separate terms with commas. Any match anywhere in the credit note number ignores case. Matching credits do not reduce sales, settle invoices or reverse commission. Clear to disable. The credit note year determines this rule.'),
     tags('Excluded product codes',s,'excludedProducts','None'),
     tags('Excluded customer codes',s,'excludedCustomers','None'),
     hint('Excluded lines remain visible in reconciliation. Their outstanding balances still affect full settlement.')),
@@ -1179,7 +1182,7 @@ function scopeSummary(r){
     if(edits.length)summaryChanges.push(p.name+' · '+edits.join(', '));
    }
    for(const old of original.people)if(!plan.people.some(p=>p.code===old.code))summaryChanges.push('Removed '+old.name);
-   for(const [key,title] of Object.entries({settlement:'Commission release',reviewAdvances:'Prepayments',allowMissingCost:'Missing costs',countReplacementSales:'Replacement sales',inactive:'Inactive reps',excludedCustomers:'Customer exclusions',excludedProducts:'Product exclusions',excludedInvoiceText:'Invoice number exclusions',zeroCostProducts:'Zero-cost products',groupByPrincipal:'Group sales method',groupPrincipals:'Included principals',repRules:'Individual sales filters',groupRules:'Manager sales filters',agentLabels:'Agent display names',splits:'Sales-only categories'})){
+   for(const [key,title] of Object.entries({settlement:'Commission release',reviewAdvances:'Prepayments',allowMissingCost:'Missing costs',countReplacementSales:'Replacement sales',inactive:'Inactive reps',excludedCustomers:'Customer exclusions',excludedProducts:'Product exclusions',excludedInvoiceText:'Invoice number exclusions',excludedCreditText:'Credit note number exclusions',zeroCostProducts:'Zero-cost products',groupByPrincipal:'Group sales method',groupPrincipals:'Included principals',repRules:'Individual sales filters',groupRules:'Manager sales filters',agentLabels:'Agent display names',splits:'Sales-only categories'})){
     if(JSON.stringify(original.salesRules[key])!==JSON.stringify(plan.salesRules[key]))summaryChanges.push(title);
    }
    const labels={increases:'Customer increases',repBands:'Shared rates',managerBands:'Manager checkpoints',window:'Payment window',full:'Partial payments',gp:'Minimum margin',ignored:'Sales-only agents',noOverride:'Override exclusions',rentals:'Rentals',uncertain:'Rental review',pools:'Annual pools',targets:'Principal targets',memo:'Annual notes'};
