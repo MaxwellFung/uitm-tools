@@ -29,11 +29,11 @@ def sample_plan():
     ])
 
 
-def sample_commission():
+def sample_commission(*, synthetic=False):
     import json
     from pathlib import Path
     path=Path.home()/'uitm-tools-local'/'commission-policy.json'
-    if path.is_file():
+    if not synthetic and path.is_file():
         p=json.loads(path.read_text(encoding='utf8'))
     else:
         p=dict(names=[f'Rep {n}' for n in range(1,7)]+['Manager'],agents=list('ABCDEFI'),inactive=['G','H'],

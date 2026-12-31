@@ -1,9 +1,17 @@
 import time, threading
 from zipfile import ZipFile
 from playwright.sync_api import sync_playwright, expect
-from preview import build_preview
+from preview import build_preview, sample_commission
+from commission import INACTIVE_REPS
+
+# Use the same synthetic roster in CI and on machines with private policy files.
+def synthetic_commission():
+ policy,ledger=sample_commission(synthetic=True)
+ policy['inactive']=sorted(INACTIVE_REPS)
+ return policy,ledger
 
 s = build_preview('fake')
+s.commission_preview=synthetic_commission
 s.demo_commission_record=s.verifier('test-commission')
 s.commission_month=lambda: '2026-12'
 server=s.api.uvicorn.Server(s.api.uvicorn.Config(s.app,host='127.0.0.1',port=18769,log_level='error'))
