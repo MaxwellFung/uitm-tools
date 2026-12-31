@@ -398,6 +398,7 @@ function drawCommission(result){
   const box=node('div');box.append(node('span',label),node('strong',value));metrics.append(box);
  }
  payContent.append(banner,metrics);
+ if(result.otherSales?.length)payContent.append(paySection('Other sales by agent',node('p','Net sales for excluded or unmapped agents. These can overlap with manager sales.'),payTable(['Agent','Sales RM'],result.otherSales)));
  if(result.notes.length)payContent.append(paySection('Report notes ('+result.notes.length+')',...result.notes.map(n=>node('p',n))));
  const detail=node('div');detail.className='pay-detail';detail.hidden=true;
  const buttons=[];
@@ -418,6 +419,18 @@ function drawCommission(result){
    detail.replaceChildren(heading,node('strong',(parts||'No calculated payments')+' = RM '+amount(r.total)));
    const explain=r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+fmt.format(r.rate)+'% earned this month';
    detail.append(node('p',explain+'. The invoice month sets the rate. Commission is released once the entire invoice clears. Pending RM is an estimate.'));
+   if(r.salesLines?.length)detail.append(paySection('Sales reconciliation · RM '+amount(r.sales),
+    node('p','Invoice and credit activity for this month. Receipts below determine payout timing.'),
+    payTable(['Invoice','Credit note','Agent','Principal','Item','Net RM','Target treatment','Counted RM'],r.salesLines)));
+   const trails=Object.entries(r.settlements||{});
+   if(trails.length){
+    const pick=node('select'),history=node('div');
+    pick.setAttribute('aria-label','Invoice payment history');
+    for(const [label] of trails)pick.add(new Option(label,label));
+    pick.onchange=()=>history.replaceChildren(payTable(['Date','Type','Reference','Applied RM','Balance RM'],trails[pick.selectedIndex][1]));
+    pick.onchange();
+    detail.append(paySection('Invoice payment history',pick,history));
+   }
    if(r.hiddenSM)detail.append(node('p','SM invoices are included in totals and hidden from the breakdown.'));
    if(r.issues.length)detail.append(node('p','Review · '+r.issues.join(' · ')));
    if(r.details.length){
@@ -830,24 +843,14 @@ function scopeSummary(r){
   const top=ctrl('div','re-bar',title,button('Done',()=>go('sales')));
   pane.append(top);
   if(isNew){profile.open=true;pane.append(profile)}
-  const months=ctrl('div','re-months');
-  const details=fold('Customize by month',months);
   const note=hint('');
-  const all=targetInput(i,()=>{
-   months.querySelectorAll('input').forEach(el=>el.value=all.value);
-   refresh();
-  });
+  const all=targetInput(i,refresh);
   function refresh(){
-   const varied=p.targets.some(t=>t!==p.targets[0]);
-   note.textContent=varied?monthlySummary(i):p.targets[0]==null&&inherited(i)!=null?'Using the sum of principal targets.':
-     'One amount for January through December.'+(inherited(i)!=null?' Clear to use principal targets.':'');
-   details.firstChild.textContent=varied?'Edit monthly exceptions':'Customize by month';
+   note.textContent=p.targets[0]==null&&inherited(i)!=null?'Using the sum of principal targets.':
+     'One monthly amount for January through December.'+(inherited(i)!=null?' Clear to use principal targets.':'');
    checkpointsBox.updateSales();
   }
-  monthNames.forEach((m,j)=>months.append(field(m,number(p.targets[j],v=>{
-   p.targets[j]=v;all.sync();refresh();
-  },m+' target',inherited(i)==null?'—':fmt.format(inherited(i))))));
-  pane.append(ctrl('div','re-target',field('Monthly target for all months (RM)',all),note),details);
+  pane.append(ctrl('div','re-target',field('Monthly target for all months (RM)',all),note));
   const steps=manager?plan.managerBands:p.bands||clone(plan.repBands);
   const sharedNotice=hint('');
   const reset=button('Use shared rates',()=>{

@@ -200,13 +200,13 @@ with sync_playwright() as p:
   assert position()==initial
  expect(page.locator('.pay-detail')).to_contain_text('OR no.')
  expect(page.locator('.pay-detail')).to_contain_text('OR-DEMO-')
- page.locator('.pay-detail select').select_option(label='Pending')
- pending_cells=page.locator('.pay-detail tbody tr').first.locator('td')
+ page.locator('.pay-detail select[aria-label="Filter invoice details"]').select_option(label='Pending')
+ pending_cells=page.locator('.pay-detail table:visible tbody tr').first.locator('td')
  expect(pending_cells.nth(11)).to_have_text('0.00')
  assert float(pending_cells.nth(12).inner_text().replace(',',''))>0
- page.locator('.pay-detail select').select_option(label='Part paid')
+ page.locator('.pay-detail select[aria-label="Filter invoice details"]').select_option(label='Part paid')
  expect(pending_cells.nth(11)).to_have_text('0.00')
- page.locator('.pay-detail select').select_option(label='Payable')
+ page.locator('.pay-detail select[aria-label="Filter invoice details"]').select_option(label='Payable')
  expect(page.locator('.pay-detail')).to_contain_text('OR-DEMO-')
  expect(page.locator('#pay-month')).to_have_value('2026-12')
  expect(page.locator('#pay-month option')).to_have_count(24)
@@ -267,15 +267,15 @@ with sync_playwright() as p:
  target.fill('150000')
  rule_click('Edit '+name)
  expect(editor.locator('.re-sales-at').last).to_have_text('150,000')
- editor.get_by_text('Customize by month',exact=True).click()
- editor.get_by_label('Dec target',exact=True).fill('142000')
+ assert editor.locator('.re-months').count()==0
+
  rule_click('Done')
  expect(target).to_be_enabled()
- expect(target).to_have_attribute('placeholder','142,000–150,000')
+ expect(target).to_have_value('150,000')
  target.fill('654321')
  rule_click('Edit '+name)
- editor.get_by_text('Customize by month',exact=True).click()
- assert editor.locator('.re-months input').evaluate_all('items=>items.every(el=>el.value==="654321")')
+ assert editor.locator('.re-months').count()==0
+ expect(editor.locator('.re-sales-at').last).to_have_text('654,321')
  editor.get_by_label('Sales payout 4',exact=True).fill('4.25')
  expect(editor.get_by_role('button',name='Use shared rates')).to_be_visible()
  rule_click('+ Add checkpoint')

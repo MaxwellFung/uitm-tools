@@ -326,7 +326,7 @@ def rule_state():
                 upgrade(saved['draft'])
             history[year]=saved['versions']
             if saved.get('draft'):
-                drafts[year]=saved['draft']
+                drafts[year]=AnnualRules.model_validate(saved['draft']).model_dump(mode='json')
             if history[year]:
                 plans[year]=AnnualRules.model_validate(history[year][-1]['rules'])
     except (OSError,ValueError,KeyError,TypeError):

@@ -119,6 +119,14 @@ class AnnualRules(Settings):
         if len(set(codes))!=len(codes):
             raise ValueError('Each person needs a unique agent code.')
         for p in self.people:
+            # Keep the legacy wire format. The latest explicit target applies
+            # all year. The manager's legacy December-only exception is dropped.
+            values=[v for v in p.targets if v is not None]
+            if values:
+                target=values[-1]
+                if self.year==2026 and p is self.people[-1] and len(values)==12 and len(set(values[:-1]))==1:
+                    target=values[0]
+                p.targets=[target]*12
             if p.bands:
                 check_steps(p.bands,p.name)
         if any(len(v)>len(codes)-1 for v in self.targets.values()):
@@ -181,13 +189,15 @@ def initial_rules(policy):
         schedule=policy['targets_by_year'].get(str(year),{}) if 'targets_by_year' in policy else policy
         table=schedule.get('targets',{})
         people=[]
+        schedule_by_month=policy.get('monthly_targets',{})
+        has_schedule=any(k.startswith(f'{year}-') for k in schedule_by_month)
         for i,(name,code) in enumerate(zip(names,agents,strict=True)):
             manager=i==len(names)-1
             base=schedule.get('group_target') if manager else None
             targets=[]
             for m in range(1,13):
-                explicit=policy.get('monthly_targets',{}).get(f'{year}-{m:02d}')
-                targets.append(explicit.get(code) if explicit is not None else base)
+                explicit=schedule_by_month.get(f'{year}-{m:02d}')
+                targets.append(explicit.get(code) if explicit is not None else (None if has_schedule else base))
             bands=None
             if not manager and not old and i<len(policy['rates']):
                 bands=initial_bands(year,policy['rates'][i])
@@ -288,11 +298,13 @@ def invoice_events(lines,first,end,due):
     bases={line['line']:line['net'] for line in lines}
     outstanding=sum(bases.values())
     timeline=defaultdict(lambda:defaultdict(Decimal))
+    history=defaultdict(Decimal)
     review=False
     for line in lines:
         key=line['line']
         review |= bool(line.get('review') or line.get('unverified'))
         for when,value,ref in line['credits']:
+            history[when,'CN',ref]+=value
             timeline[when,False,ref][key]+=value
         paid=0
         for day,value,*refs in line['payments']:
@@ -301,8 +313,11 @@ def invoice_events(lines,first,end,due):
                 continue
             value=num(value)
             paid+=value
-            if value<=0 or paid>line['net'] or when<line['date']:
+            if value<=0 or paid>line['net']:
                 raise ValueError('Invalid payment allocation')
+            history[when,'OR',refs[0] if refs else '']+=value
+            # An advance can only settle a matched invoice once it exists.
+            when=max(when,line['date'])
             timeline[when,True,refs[0] if refs else ''][key]+=value
     if review:
         # A missing allocation can change the settlement date of every line.
@@ -315,6 +330,12 @@ def invoice_events(lines,first,end,due):
                 events[key].append(('',line['net'],'Review','','',0,0))
         return events
 
+    remaining=outstanding
+    trail=[]
+    for (day,kind,ref),value in sorted(history.items()):
+        remaining-=value
+        trail.append([day.isoformat(),kind,ref,value,remaining])
+    lines[0]['trail']=trail
     when_closed=None
     collected=0
     last_or=''
@@ -362,6 +383,29 @@ def visible_invoice(invoice):
     return not invoice.strip().upper().startswith('SM')
 
 
+# 2026 manager sheet, rows 7–22. Target credit is independent of
+# the recipient of any special payment on a tender or rental.
+GROUP_BRANDS={
+    'amt','spectrum','spectrum vascular','bard','bard (makna)','makna port',
+    'b braun','b.braun','cg bio','diagast','diagast excl. tender','immulab',
+    'meril','kangji','enmind','evomed','kangji/enmind','machine service',
+    'radiaderm','alton','baxter','nursing','coloplast',
+}
+
+
+def group_reason(line):
+    brand=line['principal'].strip().casefold()
+    if line['item'].upper()=='COURIER':
+        return 'Courier'
+    if brand=='services' and line['item'].upper() in {'EST','PM','PS'}:
+        return ''
+    if brand.startswith('diagast') and line['customer'].upper()=='S-R025':
+        return 'Pharmaniaga tender'
+    if brand not in GROUP_BRANDS:
+        return 'Outside principal list'
+    return ''
+
+
 def report(policy, lines, period, adjustments=(), *, plans=None):
     plans=initial_rules(policy) if plans is None else plans
     first=date.fromisoformat(period+'-01')
@@ -373,6 +417,20 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         return roster[cfg.year].get(code.upper())
     manager=plan.people[-1].code.upper()
     sales=defaultdict(int)
+    breakdown=defaultdict(list)
+    other=defaultdict(int)
+
+    def record(code,reason=''):
+        for (month,amount),ref in zip(movements,[line.get('creditOnly','')]+[c[2] for c in line['credits']]):
+            if not reason:
+                sales[code,month]+=amount
+            if month==first:
+                doc=line['invoice']
+                if visible_invoice(doc):
+                    breakdown[code].append([doc,ref,agent,line['principal'],line['item'],amount,reason or 'Included',0 if reason else amount])
+                else:
+                    breakdown[code].append(['SM (hidden)','','','','',amount,reason or 'Included',0 if reason else amount])
+
     annual=defaultdict(int)
     volumes=defaultdict(int)
     notes=set()
@@ -404,6 +462,13 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         rental=line.get('rental') or contains(cfg.rentals,line['item'])
         selected=[r for r in cfg.specials if matches_rule(r,line,bool(rental))]
         ignored=contains(cfg.ignored,agent)
+        grouped=cfg.year==2026 and boss=='CHEE SAN 181'
+        if grouped:
+            record(boss,group_reason(line))
+        if agent!=boss and (ignored or position(cfg,agent) is None):
+            for month,amount in movements:
+                if month==first:
+                    other[agent]+=amount
         if ignored:
             selected=[r for r in selected if r.agents and r.mode=='replace']
             if not selected:
@@ -418,20 +483,22 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         replacements=[r for r in selected if r.mode=='replace']
         if len(replacements)>1:
             notes.add(f"Overlapping rules. {replacements[0].name} takes priority over {replacements[1].name}.")
+        if replacements and rep:
+            record(rep,'Special rule · '+replacements[0].name)
         if not replacements:
             if rep:
-                for month,amount in movements:
-                    sales[rep,month]+=amount
-                recipients.append((rep,'Standard',None))
+                record(rep,'Courier' if d.year==2026 and line['item'].upper()=='COURIER' else '')
+                if agent not in ('LELIA 379','MAISARA'):
+                    recipients.append((rep,'Standard',None))
             if not contains(cfg.noOverride,line['customer']):
-                for month,amount in movements:
-                    sales[boss,month]+=amount
+                if not grouped:
+                    record(boss)
                 recipients.append((boss,'Override',None))
             for month,amount in movements:
                 if month.year==first.year:
                     annual[line['principal'].casefold()]+=amount
         for r in replacements[:1]+[r for r in selected if r.mode=='add']:
-            if rep and r.rep.kind!='off':
+            if rep and r.rep.kind!='off' and agent not in ('LELIA 379','MAISARA'):
                 recipients.append((rep,r.name,r.rep))
             if r.manager.kind!='off':
                 recipients.append((boss,r.name,r.manager))
@@ -447,6 +514,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
             raise ValueError('Inconsistent invoice date')
         by_line=invoice_events(group,first,end,cutoff(issued,plans[issued.year].window))
         for line in group:
+            line['trail']=group[0].get('trail',[])
             line['events']=by_line[line['line']]
 
     def earned(code,d):
@@ -462,7 +530,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         target=None if historical else person_target(plan,position(plan,code),first.month)
         total=sales[code,first]
         r=None if historical else earned(code,first)
-        row=dict(name=p.name,agent=p.code,target=target,sales=total,rate=r,
+        row=dict(name=p.name,agent=p.code,salesLines=breakdown[code],settlements={},target=target,sales=total,rate=r,
                  pct=num(total)*100/num(target) if target else None,details=[],parts=dict.fromkeys(parts,0),
                  pending=0,excluded=0,base=0,adjustment=0,issues=[])
         if r is None and not historical:
@@ -512,6 +580,9 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
             if code not in rows:
                 add_person(cfg.people[position(cfg,code)],True)
             row=rows[code]
+            if line['trail'] and visible_invoice(line['invoice']):
+                label=line['invoice']+' · '+line['customer']
+                row['settlements'][label]=line['trail']
             for idx,(day,value,state,receipt,credit,start,finish) in enumerate(events):
                 pending=0
                 payout=None
@@ -552,6 +623,10 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                         pending,payout=payout,0
                 if state=='Review' and calc not in row['issues']:
                     row['issues'].append(calc)
+                if state=='Payable':
+                    advances=[f'{ref[0] if ref else "OR"} {paid}' for paid,_,*ref in line['payments'] if paid<d.isoformat()]
+                    if advances:
+                        calc+=' · Advance '+', '.join(advances)
                 if visible_invoice(line['invoice']):
                     row['details'].append([line['invoice'],receipt,d.isoformat(),line['customer'],line['item'],part,
                                            gp,day,value,calc,state,payout,pending,credit])
@@ -581,7 +656,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         award=lookup(pool.steps,actual,pool.target) or 0
         pools.append([pool.name,pool.target,actual,pool.steps[-1][1],award])
     head=['Sales rep','Total RM',*parts,'Target','Sales','Achieved %','Earned %','Standard base','Pending RM','Excluded base','Adjustment']
-    return dict(period=period,rows=list(rows.values()),notes=sorted(notes),pools=pools,standardCollections=standard_collections,
+    return dict(period=period,otherSales=sorted(other.items()),rows=list(rows.values()),notes=sorted(notes),pools=pools,standardCollections=standard_collections,
                 policy=plan.model_dump(mode='json'),head=head,detailHead=DETAIL,parts=parts,
                 invoiceYears=sorted(invoice_years,reverse=True))
 
@@ -687,7 +762,7 @@ _MONTHS = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()
 
 def _targets(sheet, plan, label):
     sheet.section(f'{label}. Monthly targets in RM')
-    sheet.line('Monthly targets override principal totals. Blanks mean pending. Unit targets are for reference.')
+    sheet.line('One monthly target per year overrides principal totals. Blanks mean pending. Unit targets are for reference.')
     sheet.header(['Name','Agent code','Rate scale',*_MONTHS,'Unit target','Months using principal totals'])
     for i,person in enumerate(plan.people):
         manager = i==len(plan.people)-1
@@ -841,7 +916,7 @@ def live_source(records, policy, period, current):
         if ident not in lines:
             line = dict(invoice=text(invoice),date=day,customer=text(customer),agent=text(agent).upper(),
                         line=key,item=text(item).upper(),principal=principal,
-                        net=num(net),cost=cost if cost and cost>0 else None,payments=[],credits=[])
+                        net=num(net),cost=cost if (cost and cost>0) or (cost==0 and text(item).upper()=='COURIER') else None,payments=[],credits=[])
             line.update(live=True,uom=text(unit).upper(),qty=qty)
             if not extra and credit and credit.isoformat()[:7]<=until:
                 line['review']='Credit amount unavailable. Review invoice'
@@ -855,9 +930,6 @@ def live_source(records, policy, period, current):
         if not payment or mismatch or not value or value<=0 or paid[ident]+value>line['net']:
             line['review']='Check receipt allocation'
             line.setdefault('unverified',[]).append((payment or '',value,ref))
-        elif payment<day:
-            line['review']='Payment before invoice'
-            line.setdefault('unverified',[]).append((payment,value,ref))
         else:
             paid[ident]+=value
             line['payments'].append((payment,value,ref))

@@ -26,12 +26,12 @@ class CommissionTests(TestCase):
         self.assertEqual(rep['total'],0)
         self.assertTrue(rep['issues'])
 
-    def test_monthly_targets_follow_invoice_month_and_agent(self):
-        self.p['monthly_targets']={'2026-08':{'M':400,'A':100},'2026-09':{'A':200}}
+    def test_latest_target_applies_to_all_months(self):
+        self.p['monthly_targets']={'2026-08':{'M':400,'A':100},'2026-09':{'A':200,'M':400}}
         rep,mgr=self.rows('2026-09',date='2026-08-31',payments=[['2026-09-10',100]])
-        self.assertEqual((rep['target'],rep['total']),(200,3))
+        self.assertEqual((rep['target'],rep['total']),(200,0))
         self.assertEqual(mgr['total'],num('0.20'))
-        self.assertIsNone(mgr['target'])
+        self.assertEqual(mgr['target'],400)
         self.assertEqual(self.rows('2027-01')[0]['target'],100)
 
     def test_thresholds(self):
@@ -193,3 +193,37 @@ class InvoiceSettlementTests(TestCase):
             self.assertEqual(report(self.p,[sale],'2026-12')['rows'][0]['total'],expected)
         credited=dict(self.sale,payments=[],credits=[['2026-07-01',10000,'CN']])
         self.assertEqual(report(self.p,[credited],'2026-07')['rows'][0]['total'],0)
+
+class ReconciliationTests(TestCase):
+    def setUp(self):
+        self.p=dict(names=['Rep','Manager'],agents=['A','CHEE SAN 181'],targets={'Demo':[120]},
+                    group_target=100,rates=[[1,2]],units=[1],excluded=['S-R025'],nil=['UI'],annual=[])
+        self.line=dict(invoice='SALE',line=1,date='2026-10-07',item='item',agent='A',
+                       principal='BARD',customer='B',net=90,cost=40,payments=[['2026-10-06',90,'OR']])
+
+    def test_advance_courier_once(self):
+        from commission import live_source
+        rows=[('SALE',date(2026,10,7),'B','A',key,item,'BARD','U',1,n,cost,
+               date(2026,10,6),key,n,None,0,'OR','IV')
+              for key,item,n,cost in [(1,'item',90,40),(2,'COURIER',10,0)]]
+        lines=live_source(rows,self.p,'','2026-11')['lines']
+        rep=report(self.p,lines,'2026-10')['rows'][0]
+        self.assertEqual((rep['sales'],rep['total'],rep['details'][1][6]),(90,1,100))
+        self.assertEqual(report(self.p,lines,'2026-11')['rows'][0]['total'],0)
+
+    def test_mixed_advance(self):
+        self.p['targets']={'Demo':[25000]}
+        lines=[dict(self.line,net=8500,payments=[['2026-10-06',3900,'A'],['2026-10-27',4600,'B']]),
+               dict(self.line,line=2,net=10400,payments=[['2026-10-27',3900,'B'],['2026-11-04',6500,'C']])]
+        trail=report(self.p,lines,'2026-11')['rows'][0]['settlements']['SALE · B']
+        self.assertEqual([entry[-1] for entry in trail],[15000,6500,0])
+        self.assertEqual([report(self.p,lines,'2026-'+m)['rows'][0]['total'] for m in ['10','11','12']],[0,189,0])
+
+    def test_group_target_is_separate_from_payment(self):
+        lines=[dict(self.line,invoice=customer,customer=customer,agent='UI',principal='DIAGAST')
+               for customer in ['S-R025','KL-D003']]
+        result=report(self.p,lines,'2026-10')
+        manager=result['rows'][-1]
+        self.assertEqual((manager['sales'],manager['total']),(90,0))
+        self.assertEqual(sum(r[-1] for r in manager['salesLines']),90)
+        self.assertEqual(result['otherSales'],[('UI',180)])
