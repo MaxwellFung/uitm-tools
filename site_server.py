@@ -1,9 +1,10 @@
 import sys, secrets, csv, io, os
 from pathlib import Path
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from threading import Lock
-from time import monotonic
+from time import monotonic, time
+import sqlite3
 ROOT=Path(__file__).resolve().parent
 sys.path.insert(0,str(ROOT))
 sys.path.insert(1,r'C:\AutoCount-Invoices')
@@ -41,20 +42,63 @@ def cookie(response,name,value,seconds):
                         httponly=True,samesite='strict',path='/')
 
 
+# Portal cookies contain only random tokens. The database holds their digests
+# outside the versioned application and never stores a reusable credential.
+PORTAL_TTL=24*60*60
+
+
+@contextmanager
+def portal_db():
+    root=rules_directory()
+    folder=root if is_demo() else root.parent
+    try:
+        folder.mkdir(parents=True,exist_ok=True)
+        with closing(sqlite3.connect(folder/'portal-sessions.sqlite3',timeout=5)) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS portal_sessions (
+                id BLOB PRIMARY KEY, expires REAL NOT NULL, grant_hash BLOB
+            )""")
+            yield db
+    except (sqlite3.Error,OSError) as exc:
+        raise HTTPException(503,'Session storage unavailable. Retry shortly.') from exc
+
+
+def portal_id(token):
+    return hashlib.sha256((password_record+'|'+token).encode()).digest()
+
+
+def grant_hash(ticket,record):
+    return hashlib.sha256((record+'|'+ticket).encode()).digest()
+
+
+def portal_state(request,token):
+    if not token or len(token)!=43:
+        raise HTTPException(401,'Sign in again')
+    with portal_db() as db:
+        row=db.execute('SELECT expires,grant_hash FROM portal_sessions WHERE id=? AND expires>?',
+                       (portal_id(token),time())).fetchone()
+    if not row:
+        raise HTTPException(401,'Sign in again')
+    request.state.portal=row
+    return token
+
+
 @app.get('/api/session')
 def session_state(request:Request):
     if not browser(request):
         raise HTTPException(403)
     try:
         token=authorize(request)
-    except HTTPException:
-        return {'active':False}
+    except HTTPException as exc:
+        if exc.status_code==401:
+            return {'active':False}
+        raise
     remaining=0
     try:
         authorize_commission(request,token)
-        remaining=max(0,int(commission_sessions[token][1]-monotonic()))
-    except (HTTPException,KeyError):
-        pass
+        remaining=max(0,int(request.state.portal[0]-time()))
+    except HTTPException as exc:
+        if exc.status_code not in (403,503):
+            raise
     return {'active':True,'seconds':remaining}
 
 
@@ -75,17 +119,22 @@ def login(request: Request,response:Response):
                 sessions.pop(token,None)
                 commission_sessions.pop(token,None)
         token=secrets.token_urlsafe(32)
-        sessions[token]=now+8*3600
         if browser(request):
-            cookie(response,'uitm',token,8*3600)
+            with portal_db() as db:
+                db.execute('DELETE FROM portal_sessions WHERE expires<=? OR id=?',
+                           (time(),portal_id(request.cookies.get(cookie_name('uitm'),''))))
+                db.execute('INSERT INTO portal_sessions(id,expires) VALUES(?,?)',
+                           (portal_id(token),time()+PORTAL_TTL))
+            cookie(response,'uitm',token,PORTAL_TTL)
             cookie(response,'uitm-pay','',0)
             return {'active':True}
+        sessions[token]=now+8*3600
         return {'token':token}
 
 def authorize(request:Request):
     token=request.headers.get('authorization','').removeprefix('Bearer ')
     if browser(request):
-        token=request.cookies.get(cookie_name('uitm'),'')
+        return portal_state(request,request.cookies.get(cookie_name('uitm'),''))
     if sessions.get(token,0)<=monotonic():
         raise HTTPException(401,'Sign in again')
     return token
@@ -96,8 +145,9 @@ def logout(request:Request,token=Depends(authorize)):
     commission_sessions.pop(token,None)
     response=Response(status_code=204)
     if browser(request):
+        with portal_db() as db:
+            db.execute('DELETE FROM portal_sessions WHERE id=?',(portal_id(token),))
         cookie(response,'uitm','',0)
-    if browser(request):
         cookie(response,'uitm-pay','',0)
     return response
 
@@ -260,10 +310,17 @@ def unlock_commission(request:Request,response:Response,token=Depends(authorize)
             commission_attempts.append(now)
             raise HTTPException(403,'Check the Commission password.')
         ticket=secrets.token_urlsafe(32)
-        commission_sessions[token]=(ticket,now+COMMISSION_TTL,record)
         if browser(request):
-            cookie(response,'uitm-pay',ticket,COMMISSION_TTL)
-            return {'seconds':COMMISSION_TTL}
+            # Give a new Commission unlock its full day even on an older login.
+            with portal_db() as db:
+                changed=db.execute('UPDATE portal_sessions SET grant_hash=?,expires=? WHERE id=? AND expires>?',
+                    (grant_hash(ticket,record),time()+PORTAL_TTL,portal_id(token),time()))
+                if not changed.rowcount:
+                    raise HTTPException(401,'Sign in again')
+            cookie(response,'uitm',token,PORTAL_TTL)
+            cookie(response,'uitm-pay',ticket,PORTAL_TTL)
+            return {'seconds':PORTAL_TTL}
+        commission_sessions[token]=(ticket,now+COMMISSION_TTL,record)
         return {'ticket':ticket,'seconds':COMMISSION_TTL}
 
 
@@ -274,8 +331,13 @@ def commission_ticket(request):
 
 
 def authorize_commission(request:Request,token=Depends(authorize)):
-    grant=commission_sessions.get(token)
     supplied=commission_ticket(request)
+    if browser(request):
+        expected=request.state.portal[1]
+        if not expected or not supplied or not secrets.compare_digest(expected,grant_hash(supplied,commission_record())):
+            raise HTTPException(403,'Unlock Commission to continue.')
+        return token
+    grant=commission_sessions.get(token)
     if (not grant or grant[1]<=monotonic() or not supplied.isascii()
             or not secrets.compare_digest(grant[0],supplied) or grant[2]!=commission_record()):
         raise HTTPException(403,'Unlock Commission to continue.')
@@ -284,6 +346,9 @@ def authorize_commission(request:Request,token=Depends(authorize)):
 
 @app.post('/api/commission/lock')
 def lock_commission(request:Request,token=Depends(authorize)):
+    if browser(request):
+        with portal_db() as db:
+            db.execute('UPDATE portal_sessions SET grant_hash=NULL WHERE id=?',(portal_id(token),))
     with commission_lock:
         grant=commission_sessions.get(token)
         if grant and grant[0]==commission_ticket(request):
@@ -617,7 +682,7 @@ def edit_rules(change:RulesAction,token=Depends(authorize_commission)):
         raise HTTPException(422,'Check the roster, rates and adjustment assignments.')
     with rules_lock:
         for k,v in list(preview_tokens.items()):
-            if v[3]<monotonic() or k not in sessions:
+            if v[3]<monotonic():
                 preview_tokens.pop(k,None)
         ticket=secrets.token_urlsafe(32)
         preview_tokens[token]=(ticket,revision,digest(data),monotonic()+900)
@@ -646,6 +711,9 @@ def check_commission():
 def start_commission_check():
     from threading import Thread
     if not getattr(api,'preview',False):
+        # Fail the supervisor's preflight before switching traffic if unwritable.
+        with portal_db() as db:
+            db.execute('DELETE FROM portal_sessions WHERE expires<=?',(time(),))
         Thread(target=check_commission,daemon=True).start()
 
 

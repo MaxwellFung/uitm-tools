@@ -13,3 +13,4 @@ github.token
 commission-*.json
 commission.auth
 commission-access.auth
+portal-sessions.sqlite3*

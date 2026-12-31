@@ -22,7 +22,7 @@ The planner uses outstanding active transferable lines, converts base quantities
 ## Continuous delivery
 
 Run Bootstrap.ps1 once as Administrator from this checkout on DB-SERVER to enable deployment.
-This updates the existing forecast task's launcher. The site restarts briefly and sessions end.
+This updates the existing forecast task's launcher. The site restarts briefly. Browser sessions survive updates that use the same session store.
 No additional inbound firewall rule, GitHub runner or administrator credentials on GitHub are required.
 When using a private repo add -PrivateRepo. Enter a fine-grained, repository-only GitHub token
 with read access to Actions and Contents at the masked prompt. It stays in the restricted
@@ -95,7 +95,7 @@ The installer copies the new site to a separate restricted directory, creates tw
 
 ## Operation
 
-The website password is verified with a salted PBKDF2 hash. Users share this password. Browser sessions expire after eight hours or a server restart. The password survives restarts. The invoice API retains its own credential. Keep private deployment archives, keys.json, dns.env and website.auth out of version control.
+The website password is verified with a salted PBKDF2 hash. Users share this password. Browser sessions last 24 hours from sign-in or the latest Commission unlock. The server stores only session digests and expiry times in releases/portal-sessions.sqlite3 across restarts. Signing out revokes both cookies. On a shared device always sign out before leaving. The invoice API retains its own credential. Keep private deployment archives, keys.json, dns.env and website.auth out of version control.
 
 See [Recovery.txt](Recovery.txt) for diagnostics, rotation and rollback. A full fresh deployment also needs the existing invoice runtime, Caddy configuration and SQL setup described in [README.txt](README.txt). For the combined installation use Bootstrap.ps1.
 

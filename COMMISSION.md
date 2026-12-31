@@ -13,8 +13,7 @@ and credentials outside the checkout.
 Commission requires both a signed-in website session and a separate password.
 Install a passwords.verifier record as `commission-access.auth` in the private
 directory. Without that file all Commission data stays locked. Replacing
-the verifier invalidates existing Commission tickets. Access expires after
-30 minutes or when leaving the tab. Stock planning remains independent.
+the verifier invalidates existing Commission tickets. Browser access lasts 24 hours from unlock, including across tab changes, refreshes and deployments. Lock revokes Commission access while retaining stock access. Sign out revokes both. Non-browser API tickets still expire after 30 minutes.
 
 The live report reads dbo.UITMCommission1 using the stock reader. Run the one-time
 server setup to install commission-view.sql and update legacy supervisors.
@@ -31,7 +30,7 @@ module. Keep the private directory outside releases, restricted to administrator
 SYSTEM and read access for the dedicated service identity. Use
 `C:\Program Files\UITM Uptime\private` with these local files.
 
-All signed-in website users can view the commission report and download the Excel export. Both use the same session as stock planning.
+The report and Excel export require an unlocked Commission session.
 
 - `commission-policy.json` uses the arrays in preview.sample_commission. The
   manager is last. Monthly principal targets, proposed rate pairs and LiverScan

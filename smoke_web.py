@@ -402,10 +402,8 @@ with sync_playwright() as p:
  assert page.evaluate('document.body.scrollWidth<=innerWidth')
  page.click('[href="#commission"]')
  expect(page.locator('#commission')).to_be_visible()
- expect(page.locator('#pay-lock')).to_be_visible()
- expect(page.locator('#manage-rules')).to_be_hidden()
- page.fill('#pay-secret','test-commission')
- page.press('#pay-secret','Enter')
+ expect(page.locator('.pay-main')).to_be_visible()
+ expect(page.locator('#pay-lock')).to_be_hidden()
  page.click('#manage-rules')
  expect(page.locator('#rules-nav button')).to_have_count(2)
  assert page.locator('#rules-pane').evaluate('e=>e.scrollWidth<=e.clientWidth')
@@ -430,6 +428,11 @@ with sync_playwright() as p:
  expect(page.locator('#board')).to_be_visible()
  page.click('#navigation-toggle')
  page.click('[href="#commission"]')
+ expect(page.locator('.pay-main')).to_be_visible()
+ with page.expect_response('**/api/commission/lock') as locked:
+  page.click('#pay-relock')
+ assert locked.value.status==204
+ page.reload()
  expect(page.locator('#pay-lock')).to_be_visible()
  page.fill('#pay-secret','test-commission')
  page.press('#pay-secret','Enter')
@@ -441,6 +444,7 @@ with sync_playwright() as p:
  expect(page.locator('#pay-month')).to_have_value('2026-11')
  check_agent_width()
  assert len(page.context.cookies())==2
+ assert all(c['expires']>time.time()+86300 for c in page.context.cookies())
  assert all(c['httpOnly'] and c['sameSite']=='Strict' for c in page.context.cookies())
  assert page.request.post(commission_url).status==401
  page.locator('.pay-main button').last.click()

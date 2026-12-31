@@ -25,7 +25,7 @@ function signout(){
  resetPlanning();
  navigation(!compact.matches);
  $('sidebar').querySelector('details').open=false;
- if(key)fetch('/api/logout',{method:'POST',headers:{'X-UITM-Client':'portal'},keepalive:true,redirect:'error'}).catch(()=>{});
+
  seq++;data=null;key='';$('key').value='';$('rows').replaceChildren();$('head').replaceChildren();
  $('board').hidden=true;$('login').hidden=false;$('error').textContent='';$('search').value='';$('review').checked=false;
  $('key').focus();
@@ -104,6 +104,7 @@ $('login').onsubmit=async e=>{
   const pending=fetch('/api/login',{method:'POST',headers:{'X-UITM-Client':'portal','X-Website-Password':input.value},redirect:'error',cache:'no-store'});
   input.value='';
   const res=await pending;
+  if(res.status>=500)throw Error();
   if(!res.ok){$('error').textContent=res.status===429?'Wait a minute before trying again.':'Check the website password.';return}
   key=true;
   $('login-status').textContent='Loading forecast…';
@@ -115,7 +116,20 @@ $('login').onsubmit=async e=>{
   if(!$('login').hidden)input.focus();
  }
 };
-$('logout').onclick=signout;
+const sessionChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('uitm-session'):null;
+if(sessionChannel)sessionChannel.onmessage=({data})=>{
+ if(data==='logout')signout();
+ if(data==='lock')clearCommission();
+};
+$('logout').onclick=async ()=>{
+ const pending=fetch('/api/logout',{method:'POST',headers:payHeaders(),keepalive:true,redirect:'error'});
+ signout();
+ sessionChannel?.postMessage('logout');
+ try{
+  const response=await pending;
+  if(!response.ok&&response.status!==401)throw Error();
+ }catch{$('error').textContent='Sign out could not be confirmed. Clear site cookies before leaving this device.'}
+};
 $('refresh').onclick=()=>{if($('planning').hidden)request();else refreshPlan()};
 $('months').onchange=()=>request();
 $('search').oninput=render;$('review').onchange=render;
@@ -154,7 +168,7 @@ function selectTab(tab){
  $('stamp').hidden=$('forecast').hidden;
  $('refresh').hidden=!$('commission').hidden;
  document.querySelector('.source-section').hidden=!$('commission').hidden;
- if(!$('commission').hidden)return;
+ if(!$('commission').hidden){if(!payTicket)resumeCommission();return}
  clearCommission();
  if(planning){
   loadPlan();
@@ -298,7 +312,7 @@ function payHeaders(){
 }
 function clearCommission(){
  paySeq++;clearTimeout(payTimer);
- if(payTicket&&key)fetch('/api/commission/lock',{method:'POST',headers:payHeaders(),keepalive:true,redirect:'error'}).catch(()=>{});
+
  payTicket='';
  if($('rules-editor').open)$('rules-editor').close();
  $('pay-panel').hidden=true;$('pay-lock').hidden=false;
@@ -307,7 +321,41 @@ function clearCommission(){
  payMonth.replaceChildren();payContent.replaceChildren();$('pay-status').textContent='';
  payMonth.disabled=payExport.disabled=true;
 }
-$('pay-relock').onclick=()=>{clearCommission();$('pay-secret').focus()};
+function showCommission(seconds){
+ clearTimeout(payTimer);
+ payTicket=true;
+ payTimer=setTimeout(clearCommission,seconds*1000);
+ $('pay-lock').hidden=true;$('pay-panel').hidden=false;
+ loadCommission();
+}
+async function resumeCommission(){
+ const id=++paySeq;
+ $('pay-lock').hidden=true;
+ try{
+  const response=await fetch('/api/session',{headers:payHeaders(),cache:'no-store',redirect:'error'});
+  if(!response.ok)throw Error();
+  const state=await response.json();
+  if(id!==paySeq)return;
+  if(!state.active){signout();return}
+  if(state.seconds>0)showCommission(state.seconds);
+  else clearCommission();
+ }catch{
+  if(id!==paySeq)return;
+  clearCommission();
+  $('pay-lock-message').textContent='Could not check access. Refresh to retry.';
+ }
+}
+$('pay-relock').onclick=async ()=>{
+ const pending=fetch('/api/commission/lock',{method:'POST',headers:payHeaders(),keepalive:true,redirect:'error'});
+ clearCommission();
+ sessionChannel?.postMessage('lock');
+ $('pay-secret').focus();
+ try{
+  const response=await pending;
+  if(response.status===401)signout();
+  else if(!response.ok)throw Error();
+ }catch{$('pay-lock-message').textContent='Lock could not be confirmed. Sign out before leaving this device.'}
+};
 $('pay-lock').onsubmit=async e=>{
  e.preventDefault();
  const button=e.target.querySelector('button'), input=$('pay-secret'), message=$('pay-lock-message');
@@ -323,10 +371,7 @@ $('pay-lock').onsubmit=async e=>{
   if(id!==paySeq)return;
   if(response.status===401){signout();return}
   if(!response.ok){message.textContent=result.detail||'Unable to unlock Commission.';input.focus();return}
-  payTicket=true;
-  payTimer=setTimeout(clearCommission,result.seconds*1000);
-  $('pay-lock').hidden=true;$('pay-panel').hidden=false;
-  loadCommission();
+  showCommission(result.seconds);
  }catch{if(id===paySeq)message.textContent='Unable to unlock Commission. Try again.'}
  finally{input.value='';if(id===paySeq||payTicket)button.disabled=false}
 };
@@ -1210,9 +1255,18 @@ async function restoreSession(){
  button.disabled=$('key').disabled=true;
  $('login-status').textContent='Checking session…';
  try{
-  const res=await fetch('/api/session',{headers:payHeaders(),cache:'no-store',redirect:'error'});
-  if(!res.ok)return;
-  const state=await res.json();
+  let state;
+  for(let attempt=0;attempt<4;attempt++){
+   try{
+    const res=await fetch('/api/session',{headers:payHeaders(),cache:'no-store',redirect:'error'});
+    if(!res.ok)throw Error();
+    state=await res.json();
+    break;
+   }catch(err){
+    if(attempt===3)throw err;
+    await new Promise(resolve=>setTimeout(resolve,1000*(attempt+1)));
+   }
+  }
   if(!state.active)return;
   key=true;
   let view;
@@ -1224,13 +1278,7 @@ async function restoreSession(){
   if(!tab)return;
   payPeriod=view.period||'';
   selectTab(tab);
-  if(tab.hash==='#commission'&&state.seconds>0){
-   payTicket=true;
-   payTimer=setTimeout(clearCommission,state.seconds*1000);
-   $('pay-lock').hidden=true;$('pay-panel').hidden=false;
-   loadCommission();
-  }
- }catch{$('error').textContent='Could not restore session. Sign in again.'}
+ }catch{$('error').textContent='Could not check your session. Refresh to retry.'}
  finally{
   button.disabled=$('key').disabled=false;
   $('login-status').textContent='Sign in';
