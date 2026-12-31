@@ -420,6 +420,11 @@ function drawCommission(result){
  const headings=['Sales rep','Sales / target (RM)','Achieved','Commission rate','Total RM',...result.parts,...result.head.slice(-4)];
  const table=payTable(headings,[...rows,...(result.otherRows||[])].map(r=>{
   const btn=node('button',r.name);buttons.push(btn);btn.setAttribute('aria-expanded','false');
+  if(r.salesOnly && r.agent && r.name!==r.agent){
+   btn.classList.add('category-label');
+   const label=node('span',r.name);
+   label.append(node('small',r.agent));btn.replaceChildren(label);
+  }
   btn.onclick=()=>{
    const open=btn.getAttribute('aria-expanded')==='false';
    buttons.forEach(b=>b.setAttribute('aria-expanded','false'));
@@ -436,7 +441,7 @@ function drawCommission(result){
     .map(([k,v])=>k+' '+amount(v)).join(' + ');
    detail.replaceChildren(heading,node('strong',(parts||'No calculated payments')+' = RM '+amount(r.total)));
    const explain=r.inactive?'Inactive · sales shown for reference only':r.rate==null?'Rate awaiting review':amount(r.sales)+' ÷ '+amount(r.target)+' = '+display(r.pct)+'% achieved · '+fmt.format(r.rate)+'% earned this month';
-   detail.append(node('p',explain+'. The invoice month sets the rate. Commission is released once the entire invoice clears. Pending RM is an estimate.'));
+   detail.append(node('p',explain+'. The invoice month sets the rate. '+(p.full?'Commission is released once the entire invoice clears.':'Receipts release proportional commission.')+' Pending RM is an estimate.'));
    if(r.salesLines?.length)detail.append(reconciliation(r));
    const trails=Object.entries(r.settlements||{});
    if(trails.length){
@@ -487,10 +492,13 @@ function drawCommission(result){
  const bandsText=bands=>bands.map(([at,v])=>fmt.format(at)+'% → '+(v==null?'Review':fmt.format(v)+'%')).join('   ·   ');
  const rates=p.people.map((person,i)=>[person.name,person.code,bandsText(i===p.people.length-1?p.managerBands:person.bands||p.repBands)]);
  rules.append(paySection('Payment eligibility and timing',
-   node('p','At least '+p.gp+'% gross margin. Payment within '+p.window+' calendar months of invoice, including the deadline. Full settlement requires receipts and linked credits to cover all invoice lines. Only the amount after credits earns commission.'),
+   node('p','At least '+p.gp+'% gross margin. Payment within '+p.window+' calendar months of invoice, including the deadline. '+(p.full?'Full settlement requires receipts and linked credits to cover all invoice lines.':'Each receipt releases proportional commission.')+(p.salesRules.reviewAdvances?' Advance payments require review.':' Matched advances apply on the invoice date.')),
+   node('p',p.salesRules.allowMissingCost?'Missing costs bypass the margin check.':'Missing costs require review.'),
    node('p','Invoice-month rates apply to later collections. Unpaid and low-margin standard sales count toward the monthly target. Credits reduce sales in the credit-note month. Only excess commission already earned is reversed.'),
    node('p','Customers excluded from sales achievement and all commissions · '+list(result.excludedCustomers||[])),
-   node('p','Excluded agents · '+list(p.ignored)+'. Explicit replacement rules for these agents can pay the manager. Manager override exclusions · '+list(p.noOverride)),
+   node('p','Exclude invoice numbers containing · '+list(p.salesRules.excludedInvoiceText)),
+   node('p','Excluded products · '+list(p.salesRules.excludedProducts)+'. Inactive reps · '+list(p.salesRules.inactive)),
+   node('p','Sales-only agents · '+list(p.ignored)+'. Explicit replacement rules for these agents can pay the manager. Manager override exclusions · '+list(p.noOverride)),
    node('p','Rental codes · '+list(p.rentals)+'. Verify rental status · '+list(p.uncertain))),
   paySection('Sales checkpoints · achievement → commission',payTable(['Name','Agent','Checkpoints'],rates)),
   paySection('Monthly targets · '+period,payTable(['Name','Monthly target (RM)'],rows.map(r=>[r.name,r.inactive?'Inactive':r.target??'Pending'])),
@@ -732,7 +740,7 @@ function scopeSummary(r){
    nav.append(button(salesPage?'‹  Targets & rates':'‹  Other rules',()=>go(salesPage?'sales':'other'),'re-back'));
   }
   if(section.startsWith('rule'))special(Number(section.slice(4)));
-  else ({sales,other,person:editPerson,shared,principals,terms,customers,pools,history:historyPane})[section]();
+  else ({sales,other,person:editPerson,shared,principals,terms,exclusions,individual,group,split,customers,pools,history:historyPane})[section]();
   pane.querySelectorAll('details').forEach((d,i)=>{if(opened[i]!=null)d.open=opened[i]});
   controls();pane.scrollTop=top;
  }
@@ -910,7 +918,11 @@ function scopeSummary(r){
    b.append(node('b',label),node('span',description),node('i','›'));list.append(b);
   }
   const names=plan.increases.map(x=>x.name+' +'+x.percent+'%');
-  item('terms','Payment eligibility',plan.gp+'% minimum margin · '+plan.window+' months · Full invoice settlement');
+  item('terms','Payment eligibility',plan.gp+'% minimum margin · '+plan.window+' months · '+(plan.full?'Full settlement':'By receipt'));
+  item('exclusions','Exclusions & agent status','Invoice numbers, products, customers, inactive reps and sales-only agent codes');
+  item('split','Sales-only categories','Separate '+plan.salesRules.splits.filter(r=>r.enabled).map(r=>r.name).join(', ')+' from agent totals');
+  item('individual','Individual sales rules','Choose which lines count toward each rep’s target');
+  item('group','Manager sales rules','Group principals, projects, products and exceptions');
   item('customers','Customer increases',names.join(' · ')||'No increases');
   item('pools','Annual incentives',plan.pools.length+' principal pools');
   const specialList=ctrl('div','re-list');
@@ -928,14 +940,100 @@ function scopeSummary(r){
   pane.append(heading('Payment eligibility','These conditions apply to invoices issued in '+plan.year+'.'),
    grid(field('Minimum gross margin (%)',number(plan.gp,v=>plan.gp=v,'Minimum gross margin')),
     field('Payment window (months)',number(plan.window,v=>plan.window=v,'Payment window'))),
-   hint('Partial receipts pay zero. The final receipt or linked credit that clears the entire invoice sets the payout date.'),
-   hint('The invoice date starts the window. The last day counts. Missing costs and disputed allocations require review.'),
-   fold('Agent and customer exclusions',tags('Excluded agent codes',plan,'ignored','None'),
-   hint('An explicit replacement rule for an excluded code can still pay the manager, for example on tender sales.'),
-   tags('Customers excluded from standard override',plan,'noOverride','None')),
+   field('Commission release',select([['invoice','After full invoice settlement'],['receipts','Proportionally with each receipt']],plan.salesRules.settlement,v=>{
+    plan.salesRules.settlement=v;plan.full=v==='invoice';changed();
+   },'Commission release')),
+   toggle('Hold prepayments for review',plan.salesRules.reviewAdvances,v=>plan.salesRules.reviewAdvances=v),
+   hint('By default, partial payments earn zero until receipts and credits clear the invoice. Matched advances apply on the invoice date.'),
+   hint('The invoice date starts the window. The last day counts. Disputed allocations require review.'),
+   toggle('Allow commission when cost is missing',plan.salesRules.allowMissingCost,v=>plan.salesRules.allowMissingCost=v),
+   hint('When enabled, missing costs bypass the margin check. Known margins below the minimum still fail.'),
+   button('Exclusions & agent status',()=>go('exclusions'),'re-link'),
+   tags('Products allowed zero cost',plan.salesRules,'zeroCostProducts','None'),
+   hint('A recorded zero cost gives these products 100% margin. Other recorded zero costs follow the missing cost setting.'),
    fold('Rental products',tags('Rental product codes',plan,'rentals','None'),
    tags('Products needing rental verification',plan,'uncertain','None'),
    hint('Separate codes with commas. A confirmed rental takes precedence over rental verification.')));
+ }
+ function exclusions(){
+  const s=plan.salesRules;
+  pane.append(heading('Exclusions & agent status','Use comma-separated AutoCount codes. Clear a list to remove its restrictions.'),
+   ctrl('div','re-card',node('h4','Exclude from all sales targets and payouts'),
+    tags('Exclude invoice numbers containing',s,'excludedInvoiceText','None'),
+    hint('Any match anywhere in the invoice number excludes the entire invoice and linked credits for every agent. Case is ignored. Clear the field to disable.'),
+    tags('Excluded product codes',s,'excludedProducts','None'),
+    tags('Excluded customer codes',s,'excludedCustomers','None'),
+    hint('Excluded lines remain visible in reconciliation. Their outstanding balances still affect full settlement.')),
+   ctrl('div','re-card',node('h4','Agent status'),
+    tags('Inactive representatives',s,'inactive','None'),
+    hint('These representatives stay on the roster with zero individual commission.'),
+    tags('Sales-only agent codes',plan,'ignored','None'),
+    hint('These codes still show sales. Standard payouts are disabled. A matching replacement rule can still pay the manager. Removing a code does not add a rep to the roster.')),
+   tags('Customers excluded from standard override',plan,'noOverride','None'),
+   hint('To exclude a product from one payout rule only, open that special rule and use Exclude products.'));
+ }
+ function individual(){classification('repRules','Individual sales rules',
+  'Standard sales count unless excluded here. These filters change achievement, not the payout base.')}
+ function group(){classification('groupRules','Manager sales rules',
+  'Principal mode uses the first matching exception, then the principal list. When off, standard override sales determine achievement.')}
+ function split(){classification('splits','Sales-only categories',
+  'Move matching lines from unassigned or sales-only codes into a separate report row. This does not change commission eligibility.')}
+ function classification(key,title,help){
+  const s=plan.salesRules, rules=s[key], split=key==='splits';
+  pane.append(heading(title,help));
+  if(split){
+   const names=fold('Agent display names',hint('Used for remaining sales after categories are separated. The source code stays visible.'));
+   for(const code of new Set([...plan.ignored,...Object.keys(s.agentLabels)])){
+    names.append(field(code,input(s.agentLabels[code]||'',v=>{
+     if(v.trim())s.agentLabels[code]=v.trim();else delete s.agentLabels[code];
+    },'Display name for '+code,'text',code)));
+   }
+   pane.append(names);
+  }
+  if(key==='repRules')pane.append(toggle('Apply these sales rules to replacement sales too',s.countReplacementSales,v=>s.countReplacementSales=v),
+   hint('When off, replacement sales are excluded from individual targets. When on, they count unless a filter excludes them.'));
+  if(key==='groupRules'){
+   const brands=node('textarea');brands.rows=4;brands.value=s.groupPrincipals.join(', ');
+   brands.setAttribute('aria-label','Included principals');
+   brands.oninput=()=>{s.groupPrincipals=[...new Set(brands.value.split(/[,;\n]/).map(v=>v.trim()).filter(Boolean))];changed()};
+   pane.append(toggle('Use principal-based group sales',s.groupByPrincipal,v=>s.groupByPrincipal=v),
+    field('Included principals',brands));
+  }
+  pane.append(hint('First enabled match wins. All filled fields must match. Separate alternatives with commas.'));
+  const fields={agents:'Agent codes',customers:'Customer codes',products:'Product codes',principals:'Principal names',
+   prefixes:'Principal starts with',ledgers:'Ledger accounts',projects:'Project codes',categories:'Sales categories'};
+  const pair={pairedProducts:'Coded products to pair',pairedPrincipals:'Coded principals',descriptionLedgers:'Description ledgers',descriptionProjects:'Description projects'};
+  function focusRule(i){
+   const d=pane.querySelectorAll(':scope > details.sales-filter')[i];
+   if(d){d.open=true;d.scrollIntoView({block:'nearest'});d.querySelector('input').focus({preventScroll:true})}
+  }
+  rules.forEach((r,i)=>{
+   const label=()=>[i+1+'.',r.enabled?(split?'Separate':r.include?'Include':'Exclude'):'Off',r.name].join(' ');
+   const box=fold(label());box.classList.add('sales-filter');
+   const refresh=()=>box.querySelector('summary').textContent=label();
+   const move=j=>{rules.splice(i,1);rules.splice(j,0,r);redraw();focusRule(j)};
+   const up=button('Move up',()=>move(i-1)),down=button('Move down',()=>move(i+1));
+   up.disabled=!i;down.disabled=i===rules.length-1;
+   box.append(grid(field(split?'Report row name':'Rule name',input(r.name,v=>{r.name=v;refresh()},'Name '+(i+1))),
+    toggle('Enabled',r.enabled,v=>{r.enabled=v;refresh()})));
+   if(!split)box.append(field('Target treatment',select([['no','Exclude'],['yes','Include']],r.include?'yes':'no',v=>{r.include=v==='yes';changed();refresh()},'Target treatment')));
+   if(!split)box.append(toggle('Deduct linked and standalone credits even when sales are excluded',r.countCredits,v=>r.countCredits=v));
+   box.append(grid(...Object.entries(fields).map(([k,t])=>tags(t,r,k))),
+    toggle('Only lines without a principal',r.blankPrincipal,v=>r.blankPrincipal=v));
+   if(split)box.append(fold('Paired description lines',
+    hint('Leave coded products empty to count every line. Otherwise one blank item and principal line per matching product is omitted when invoice, customer, date and amount agree.'),
+    grid(...Object.entries(pair).map(([k,t])=>tags(t,r,k,k==='pairedProducts'?'No pairing':'All'))),
+    toggle('Allow these coded products and principals to match other customers, including credits',r.matchPairedAcrossCustomers,v=>r.matchPairedAcrossCustomers=v),
+    toggle('Also accept blank description projects',r.allowBlankProject,v=>r.allowBlankProject=v)));
+   box.append(line(up,down,button('Remove',()=>{if(confirm('Remove '+r.name+' from the draft?'))remove(rules,i)},'re-danger')));
+   pane.append(box);
+  });
+  pane.append(button(split?'+ Add category':'+ Add sales rule',()=>{
+   const r={name:'',enabled:true,blankPrincipal:false};
+   for(const k of Object.keys(fields))r[k]=[];
+   if(split){for(const k of Object.keys(pair))r[k]=[];r.allowBlankProject=false;r.matchPairedAcrossCustomers=false}else {r.include=false;r.countCredits=false}
+   rules.push(r);redraw();focusRule(rules.length-1);
+  },'re-link'));
  }
  function customers(){
   pane.append(heading('Customer increases','Increase the calculated commission on every matching invoice for the sales rep and manager. Sales and targets stay the same.'));
@@ -1057,6 +1155,12 @@ function scopeSummary(r){
    const a=before.find(x=>x.agent===k),b=after.find(x=>x.agent===k);
    return [(b||a).name,b?.target??'—',b?.rate==null?'—':fmt.format(b.rate)+'%',a?.total??'—',b?.total??'—',delta((b?.total||0)-(a?.total||0))];
   })));
+  const oldSales=new Map(c.before.otherSales),newSales=new Map(c.after.otherSales);
+  const changedSales=[...new Set([...oldSales.keys(),...newSales.keys()])].filter(k=>oldSales.get(k)!==newSales.get(k));
+  const salesChanges=after.filter(r=>r.sales!==before.find(x=>x.agent===r.agent)?.sales)
+   .map(r=>[r.name,before.find(x=>x.agent===r.agent)?.sales??0,r.sales]);
+  if(changedSales.length||salesChanges.length)pane.append(table(['Sales changes','Before RM','After RM'],
+   [...salesChanges,...changedSales.map(k=>[k,oldSales.get(k)??0,newSales.get(k)??0])]));
   const original=book.plans[plan.year];
   const summaryChanges=[];
   if(original){
@@ -1075,7 +1179,10 @@ function scopeSummary(r){
     if(edits.length)summaryChanges.push(p.name+' · '+edits.join(', '));
    }
    for(const old of original.people)if(!plan.people.some(p=>p.code===old.code))summaryChanges.push('Removed '+old.name);
-   const labels={increases:'Customer increases',repBands:'Shared rates',managerBands:'Manager checkpoints',window:'Payment window',full:'Partial payments',gp:'Minimum margin',ignored:'Excluded agents',noOverride:'Override exclusions',rentals:'Rentals',uncertain:'Rental review',pools:'Annual pools',targets:'Principal targets',memo:'Annual notes'};
+   for(const [key,title] of Object.entries({settlement:'Commission release',reviewAdvances:'Prepayments',allowMissingCost:'Missing costs',countReplacementSales:'Replacement sales',inactive:'Inactive reps',excludedCustomers:'Customer exclusions',excludedProducts:'Product exclusions',excludedInvoiceText:'Invoice number exclusions',zeroCostProducts:'Zero-cost products',groupByPrincipal:'Group sales method',groupPrincipals:'Included principals',repRules:'Individual sales filters',groupRules:'Manager sales filters',agentLabels:'Agent display names',splits:'Sales-only categories'})){
+    if(JSON.stringify(original.salesRules[key])!==JSON.stringify(plan.salesRules[key]))summaryChanges.push(title);
+   }
+   const labels={increases:'Customer increases',repBands:'Shared rates',managerBands:'Manager checkpoints',window:'Payment window',full:'Partial payments',gp:'Minimum margin',ignored:'Sales-only agents',noOverride:'Override exclusions',rentals:'Rentals',uncertain:'Rental review',pools:'Annual pools',targets:'Principal targets',memo:'Annual notes'};
    for(const [k,label] of Object.entries(labels))if(JSON.stringify(original[k])!==JSON.stringify(plan[k]))summaryChanges.push(label);
    const prev=original.specials.map(x=>x.name),next=plan.specials.map(x=>x.name);
    for(const name of new Set([...prev,...next])){

@@ -92,7 +92,102 @@ class CustomerIncrease(Settings):
     percent:Annotated[float, Field(gt=0,le=100)]
 
 
+# 2026 manager sheet, rows 7–22. Target credit is independent of
+# the recipient of any special payment on a tender or rental.
+INACTIVE_REPS=frozenset({'LELIA 379','MAISARA'})
+GROUP_BRANDS={
+    'amt','spectrum','spectrum vascular','bard','bard (makna)','makna port',
+    'b braun','b.braun','cg bio','diagast','diagast excl. tender','immulab',
+    'meril','kangji','enmind','evomed','kangji/enmind','machine service',
+    'radiaderm','alton','baxter','nursing','coloplast',
+}
+
+
+EXCLUDED_CUSTOMERS = ('B-T001',)
+
+
+class SalesFilter(Settings):
+    name:Label
+    enabled:bool=True
+    products:Codes=[]
+    customers:Codes=[]
+    agents:Codes=[]
+    principals:Codes=[]
+    prefixes:Codes=[]
+    ledgers:Codes=[]
+    projects:Codes=[]
+    categories:Codes=[]
+    blankPrincipal:bool=False
+
+    @model_validator(mode='after')
+    def scope(self):
+        if self.enabled and not any(getattr(self,k) for k in SalesFilter.model_fields if k not in ('name','enabled')):
+            raise ValueError(f'{self.name} needs at least one matching condition.')
+        if self.blankPrincipal and (self.prefixes or self.principals):
+            raise ValueError('A blank principal cannot also match a principal name.')
+        return self
+
+
+class TargetFilter(SalesFilter):
+    include:bool=False
+    countCredits:bool=False
+
+
+class SalesSplit(SalesFilter):
+    matchPairedAcrossCustomers:bool=False
+    pairedProducts:Codes=[]
+    pairedPrincipals:Codes=[]
+    descriptionLedgers:Codes=[]
+    descriptionProjects:Codes=[]
+    allowBlankProject:bool=False
+
+
+class SalesRules(Settings):
+    inactive:Codes=sorted(INACTIVE_REPS)
+    excludedCustomers:Codes=list(EXCLUDED_CUSTOMERS)
+    excludedProducts:Codes=[]
+    excludedInvoiceText:Codes=['NPSI']
+    settlement:Literal['invoice','receipts']='invoice'
+    reviewAdvances:bool=False
+    allowMissingCost:bool=False
+    countReplacementSales:bool=False
+    zeroCostProducts:Codes=['COURIER']
+    groupByPrincipal:bool=True
+    groupPrincipals:Codes=sorted(GROUP_BRANDS)
+    repRules:list[TargetFilter]=[
+        TargetFilter(name='Courier',products=['COURIER']),
+        TargetFilter(name='Deposit',ledgers=['302-1500']),
+        TargetFilter(name='Outside sales ledger · 502-1000',ledgers=['502-1000']),
+        TargetFilter(name='Coloplast',categories=['Coloplast']),
+        TargetFilter(name='PT self-payment',categories=['PT self-payment'])]
+    groupRules:list[TargetFilter]=[
+        TargetFilter(name='Courier',products=['COURIER']),
+        TargetFilter(name='Qwalys equipment',principals=['DIAGAST'],products=['90870']),
+        TargetFilter(name='Nipro set',include=True,principals=['NIPRO'],products=['C-SHIS2025-WYS-E.']),
+        TargetFilter(name='Unbranded projects',include=True,blankPrincipal=True,ledgers=['501-2000'],projects=['HEM','ADV','SVR']),
+        TargetFilter(name='Unbranded categories',include=True,blankPrincipal=True,ledgers=['501-2000'],categories=['Coloplast','Bard pledgets','Spectrum']),
+        TargetFilter(name='Services',include=True,principals=['SERVICES'],products=['EST','PM']),
+        TargetFilter(name='Pharmaniaga tender',prefixes=['DIAGAST'],customers=['S-R025'])]
+    agentLabels:dict[Label,Label]={'UI 888':'UI','SA 001':'Sales Admin','NOT USED 000':'Unassigned','TENDER 999':'Other tender'}
+    splits:list[SalesSplit]=[
+        SalesSplit(name='MAKNA',agents=['UI 888'],customers=['KL-M011'],pairedProducts=['8808060','8806060'],
+                   pairedPrincipals=['BARD'],matchPairedAcrossCustomers=True,descriptionLedgers=['501-2000'],descriptionProjects=['SUR'],allowBlankProject=True),
+        SalesSplit(name='Sea Snake',agents=['TENDER 999'],products=['MS 001']),
+        SalesSplit(name='Chee San Diagast (Pharmaniaga Tender)',agents=['TENDER 999'],customers=['S-R025'],prefixes=['DIAGAST']),
+        SalesSplit(name='Chee San Diagast (PDN PK Range Tender)',agents=['TENDER 999'],customers=['KL-D003']),
+        SalesSplit(name='Qwalys equipment',agents=['NOT USED 000'],products=['90870'],principals=['DIAGAST']),
+        SalesSplit(name='Courier service',agents=['SA 001','UI 888'],products=['COURIER'])]
+
+    @model_validator(mode='after')
+    def unique(self):
+        for rules in (self.splits,self.repRules,self.groupRules):
+            if len(rules)>80 or len({r.name.casefold() for r in rules})!=len(rules):
+                raise ValueError('Use up to 80 distinct names per sales rule list.')
+        return self
+
+
 class AnnualRules(Settings):
+    salesRules:SalesRules=Field(default_factory=SalesRules)
     year:int=Field(ge=2000,le=2199)
     people:list[Person]=Field(min_length=2,max_length=150)
     repBands:Bands
@@ -112,10 +207,18 @@ class AnnualRules(Settings):
 
     @model_validator(mode='after')
     def valid(self):
-        self.full=True  # Legacy saved rules allowed proportional payments.
+        if 'salesRules' not in self.model_fields_set:
+            self.salesRules=SalesRules(groupByPrincipal=self.year==2026 and self.people[-1].code.upper()=='CHEE SAN 181')
+            if self.year!=2026:
+                self.salesRules.repRules=[]
+        self.full=self.salesRules.settlement=='invoice'
         check_steps(self.repBands,'Sales')
         check_steps(self.managerBands,'Manager')
         codes=[p.code.upper() for p in self.people]
+        if contains(self.salesRules.inactive,codes[-1]):
+            raise ValueError('Choose an active manager before deactivating this person.')
+        if any(r.name.upper() in set(codes)|{x.upper() for x in self.ignored} for r in self.salesRules.splits):
+            raise ValueError('Sales category names must differ from agent codes.')
         if len(set(codes))!=len(codes):
             raise ValueError('Each person needs a unique agent code.')
         for p in self.people:
@@ -292,7 +395,7 @@ def credit_events(line,end):
     return credits
 
 
-def invoice_events(lines,first,end,due):
+def invoice_events(lines,first,end,due,settings=None):
     """One settlement per customer invoice, before applying per-line GP and rates."""
     events=defaultdict(list)
     bases={line['line']:line['net'] for line in lines}
@@ -311,6 +414,9 @@ def invoice_events(lines,first,end,due):
             when=date.fromisoformat(day)
             if when>end:
                 continue
+            if settings and settings.reviewAdvances and when<line['date']:
+                review=True
+                line.setdefault('review','Check advance payment')
             value=num(value)
             paid+=value
             if value<=0 or paid>line['net']:
@@ -336,6 +442,29 @@ def invoice_events(lines,first,end,due):
         remaining-=value
         trail.append([day.isoformat(),kind,ref,value,remaining])
     lines[0]['trail']=trail
+    if settings and settings.settlement=='receipts':
+        # Apply each eligible receipt once. A linked credit can reverse only
+        # the excess above the new net base, including after the deadline.
+        earned=defaultdict(int)
+        for (when,is_or,ref),allocations in sorted(timeline.items()):
+            for key,value in allocations.items():
+                start=earned[key]
+                if is_or:
+                    state='Payable' if when<=due else 'Late'
+                    if when<=due:
+                        earned[key]=min(bases[key],start+value)
+                else:
+                    state='Credit'
+                    bases[key]-=value
+                    earned[key]=min(start,bases[key])
+                if when>=first:
+                    events[key].append((when.isoformat(),value if is_or else -value,state,
+                                        ref if is_or else '', '' if is_or else ref,start,earned[key]))
+        if due>=first:
+            for key,base in bases.items():
+                if base>earned[key]:
+                    events[key].append(('',base-earned[key],'Pending' if end<=due else 'Expired','','',earned[key],base))
+        return events
     when_closed=None
     collected=0
     last_or=''
@@ -383,69 +512,65 @@ def visible_invoice(invoice):
     return not invoice.strip().upper().startswith('SM')
 
 
-# 2026 manager sheet, rows 7–22. Target credit is independent of
-# the recipient of any special payment on a tender or rental.
-INACTIVE_REPS=frozenset({'LELIA 379','MAISARA'})
-GROUP_BRANDS={
-    'amt','spectrum','spectrum vascular','bard','bard (makna)','makna port',
-    'b braun','b.braun','cg bio','diagast','diagast excl. tender','immulab',
-    'meril','kangji','enmind','evomed','kangji/enmind','machine service',
-    'radiaderm','alton','baxter','nursing','coloplast',
-}
+def customer_excluded(customer,settings=None):
+    return contains(settings.excludedCustomers if settings else EXCLUDED_CUSTOMERS,customer.strip())
 
 
-EXCLUDED_CUSTOMERS = ('B-T001',)
+def invoice_exclusion(number,settings):
+    folded=number.casefold()
+    return next((term for term in settings.excludedInvoiceText if term.casefold() in folded),None)
 
 
-def customer_excluded(customer):
-    return customer.strip().upper() in EXCLUDED_CUSTOMERS
+def classification_matches(rule,line):
+    if rule.blankPrincipal and line['principal'].strip():
+        return False
+    if rule.prefixes and not line['principal'].strip().casefold().startswith(tuple(x.casefold() for x in rule.prefixes)):
+        return False
+    if rule.customers and not contains(rule.customers,(line.get('customer') or '').strip()):
+        # Rebilling and standalone credits can carry a different customer.
+        if not (isinstance(rule,SalesSplit) and rule.matchPairedAcrossCustomers
+                and contains(rule.pairedProducts,(line.get('item') or '').strip())
+                and (not rule.pairedPrincipals or contains(rule.pairedPrincipals,line['principal'].strip()))):
+            return False
+    return all(not codes or contains(codes,(line.get(key) or '').strip()) for codes,key in (
+        (rule.products,'item'),(rule.agents,'agent'),
+        (rule.principals,'principal'),(rule.ledgers,'ledger'),(rule.projects,'project'),
+        (rule.categories,'category')))
 
 
-def group_reason(line):
-    brand=line['principal'].strip().casefold()
-    if line['item'].upper()=='COURIER':
-        return 'Courier'
-    item=line['item'].upper()
-    if brand=='diagast' and item=='90870':
-        return 'Qwalys equipment'
-    if brand=='nipro' and item=='C-SHIS2025-WYS-E.':
-        return ''
-    if not brand and line.get('ledger')=='501-2000':
-        if line.get('project') in {'HEM','ADV','SVR'} or line.get('category') in {'Coloplast','Bard pledgets','Spectrum'}:
-            return ''
-    if brand=='services' and item in {'EST','PM'}:
-        return ''
-    if brand.startswith('diagast') and line['customer'].upper()=='S-R025':
-        return 'Pharmaniaga tender'
-    if not brand:
+def target_reason(line,rules):
+    for rule in rules:
+        if rule.enabled and classification_matches(rule,line):
+            return '' if rule.include else rule.name
+    return None
+
+
+def group_reason(line,settings=None):
+    settings=settings or SalesRules()
+    reason=target_reason(line,settings.groupRules)
+    if reason is not None:
+        return reason
+    if not line['principal'].strip():
         return 'Missing principal'
-    if brand not in GROUP_BRANDS:
+    if not contains(settings.groupPrincipals,line['principal'].strip()):
         return 'Outside principal list'
     return ''
 
 
-def individual_reason(line,replacements):
-    if replacements:
+def individual_reason(line,replacements,settings=None):
+    if replacements and not (settings and settings.countReplacementSales):
         return 'Special rule · '+replacements[0].name
-    if line['date'].year==2026:
-        if line['item'].upper()=='COURIER':
-            return 'Courier'
-        if line.get('ledger')=='302-1500':
-            return 'Deposit'
-        if line.get('ledger')=='502-1000':
-            return 'Outside sales ledger · 502-1000'
-        if line.get('category') in {'Coloplast','PT self-payment'}:
-            return line['category']
-    return ''
+    if settings is None:
+        settings=SalesRules() if line['date'].year==2026 else SalesRules(repRules=[])
+    return target_reason(line,settings.repRules) or ''
 
 
-def makna_sale(line):
-    return (line['agent'].strip().upper()=='UI 888'
-            and line['customer'].strip().upper()=='KL-M011')
+def split_for(settings,line):
+    return next((r for r in settings.splits if r.enabled and classification_matches(r,line)),None)
 
 
 def port_match_key(line):
-    return (line['invoice'].strip().upper(),line['date'],num(line['net']))
+    return (line['agent'].upper(),line['customer'].upper(),line['invoice'].strip().upper(),line['date'],num(line['net']))
 
 
 def report(policy, lines, period, adjustments=(), *, plans=None):
@@ -461,18 +586,25 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     sales=defaultdict(int)
     breakdown=defaultdict(list)
     other=defaultdict(int)
+    labels={}
+    mapped_agents=set()
 
-    def record(code,reason=''):
+    def record(code,reason='',filters=None):
+        count_credit=bool(reason and filters and any(
+            f.enabled and f.name==reason and f.countCredits and classification_matches(f,line)
+            for f in filters))
         dates=[d]+[event[0] for event in line['credits']]
         for day,(month,amount),ref in zip(dates,movements,[line.get('creditOnly','')]+[c[2] for c in line['credits']]):
-            if not reason:
+            count=not reason or (amount<0 and count_credit)
+            treatment='Credit included' if count and reason else reason or 'Included'
+            if count:
                 sales[code,month]+=amount
             if month==first:
                 doc=line['invoice']
                 if visible_invoice(doc):
-                    breakdown[code].append([day.isoformat(),doc,ref,agent,line['principal'],line['item'],amount,reason or 'Included',0 if reason else amount])
+                    breakdown[code].append([day.isoformat(),doc,ref,agent,line['principal'],line['item'],amount,treatment,amount if count else 0])
                 else:
-                    breakdown[code].append([day.isoformat(),'SM (hidden)','','','','',amount,reason or 'Included',0 if reason else amount])
+                    breakdown[code].append([day.isoformat(),'SM (hidden)','','','','',amount,treatment,amount if count else 0])
 
     annual=defaultdict(int)
     volumes=defaultdict(int)
@@ -486,11 +618,19 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     # This is a reporting classification only. Retain the full settlement ledger.
     lines=list(lines)
     ports=defaultdict(int)
+    split_map={}
     for raw in lines:
-        if (not raw.get('cancelled') and not raw.get('creditOnly') and makna_sale(raw)
-                and raw['invoice'].strip() and raw['principal'].strip().casefold()=='bard'
-                and raw['item'].strip() in {'8808060','8806060'}):
-            ports[port_match_key(raw)]+=1
+        cfg=plans.get(int(raw['date'][:4]))
+        if not cfg or raw.get('cancelled') or position(cfg,raw['agent']) is not None:
+            continue
+        split=split_for(cfg.salesRules,raw)
+        if not split:
+            continue
+        split_map[id(raw)]=split
+        if (not raw.get('creditOnly') and raw['invoice'].strip()
+                and (not split.pairedPrincipals or contains(split.pairedPrincipals,raw['principal']))
+                and contains(split.pairedProducts,raw['item'])):
+            ports[split.name,port_match_key(raw)]+=1
     for raw in lines:
         d=date.fromisoformat(raw['date'])
         if d>end or raw.get('cancelled'):
@@ -512,24 +652,41 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         boss=cfg.people[-1].code.upper()
         # Keep an audit trail but never send excluded sales to settlement,
         # special rules, volume tiers, overrides or annual incentives.
-        excluded_reason='Excluded customer · '+line['customer'].strip().upper() if customer_excluded(line['customer']) else ''
+        settings=cfg.salesRules
+        marker=invoice_exclusion(line['invoice'] or line.get('originalInvoice',''),settings)
+        excluded_reason=''
+        if marker:
+            excluded_reason='Excluded invoice · '+marker
+        elif customer_excluded(line['customer'],settings):
+            excluded_reason='Excluded customer · '+line['customer'].strip().upper()
+        elif contains(settings.excludedProducts,line['item']):
+            excluded_reason='Excluded product · '+line['item']
         if agent!=boss and position(cfg,agent) is None and any(m==first for m,_ in movements):
             bucket=agent
             treatment=excluded_reason
-            if makna_sale(raw):
-                bucket='MAKNA'
-                match=port_match_key(raw)
+            split=split_map.get(id(raw))
+            if split:
+                bucket=split.name
+                mapped_agents.add(agent)
+                labels.setdefault(bucket,set()).add(agent)
+                match=(bucket,port_match_key(raw))
+                project=raw.get('project') or ''
                 if (not raw.get('creditOnly') and not raw['item'].strip() and not raw['principal'].strip()
-                        and raw.get('ledger')=='501-2000' and raw.get('project') in ('SUR','',None)
-                        and ports.get(match,0)>0):
+                        and (not split.descriptionLedgers or contains(split.descriptionLedgers,raw.get('ledger') or ''))
+                        and (not split.descriptionProjects or contains(split.descriptionProjects,project)
+                             or (not project and split.allowBlankProject)) and ports.get(match,0)>0):
                     ports[match]-=1
-                    treatment='Paired Power Port description'
+                    treatment=excluded_reason or 'Paired description · '+bucket
             record(('other',bucket),treatment)
             other[bucket]=sales[('other',bucket),first]
         if excluded_reason:
             reason=excluded_reason
-            if invoice[1]:
+            if marker and invoice[1]:
                 excluded_docs.add(invoice[1])
+            elif customer_excluded(line['customer'],settings) and invoice[1]:
+                excluded_docs.add(invoice[1])
+            if not marker and not line.get('creditOnly'):
+                invoices[invoice].append(line)
             if agent!=boss and position(cfg,agent) is not None:
                 record(agent,reason)
             record(boss,reason)
@@ -539,10 +696,12 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         rental=line.get('rental') or contains(cfg.rentals,line['item'])
         selected=[r for r in cfg.specials if matches_rule(r,line,bool(rental))]
         ignored=contains(cfg.ignored,agent)
-        grouped=cfg.year==2026 and boss=='CHEE SAN 181'
+        grouped=settings.groupByPrincipal
         if grouped:
-            record(boss,group_reason(line))
+            record(boss,group_reason(line,settings),settings.groupRules)
         if ignored:
+            if agent!=boss and position(cfg,agent) is not None:
+                record(agent)
             selected=[r for r in selected if r.agents and r.mode=='replace']
             if not selected:
                 continue
@@ -557,8 +716,8 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         if len(replacements)>1:
             notes.add(f"Overlapping rules. {replacements[0].name} takes priority over {replacements[1].name}.")
         if rep:
-            record(rep,individual_reason(line,replacements))
-        eligible_rep=rep and agent not in INACTIVE_REPS
+            record(rep,individual_reason(line,replacements,settings),None if replacements and not settings.countReplacementSales else settings.repRules)
+        eligible_rep=rep and not contains(settings.inactive,agent)
         if not replacements:
             if eligible_rep:
                 recipients.append((rep,'Standard',None))
@@ -584,7 +743,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         issued=group[0]['date']
         if any(line['date']!=issued for line in group):
             raise ValueError('Inconsistent invoice date')
-        by_line=invoice_events(group,first,end,cutoff(issued,plans[issued.year].window))
+        by_line=invoice_events(group,first,end,cutoff(issued,plans[issued.year].window),plans[issued.year].salesRules)
         for line in group:
             line['trail']=group[0].get('trail',[])
             line['events']=by_line[line['line']]
@@ -599,7 +758,7 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     rows={}
     def add_person(p,historical=False):
         code=p.code.upper()
-        inactive=code in INACTIVE_REPS
+        inactive=contains(plan.salesRules.inactive,code)
         target=None if historical or inactive else person_target(plan,position(plan,code),first.month)
         total=sales[code,first]
         r=None if historical or inactive else earned(code,first)
@@ -617,7 +776,10 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
     for line,recipients in sorted(ledger,key=lambda x:(x[0]['date'],x[0]['invoice'],x[0]['line'])):
         d,net=line['date'],line['net']
         cfg=plans[d.year]
-        gp=None if line.get('cost') is None else (net-num(line['cost']))*100/net
+        cost=line.get('cost')
+        if line.get('live') and cost==0 and not contains(cfg.salesRules.zeroCostProducts,line['item']):
+            cost=None
+        gp=None if cost is None else (net-num(cost))*100/net
         if line.get('creditOnly'):
             if d>=first:
                 for code,part,_ in recipients:
@@ -675,11 +837,13 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                         row['excluded']+=value
                         excluded.add((code,idx))
                     payout=0
-                elif gp is None or full is None:
+                elif (gp is None and not cfg.salesRules.allowMissingCost) or full is None:
                     state='Review'
-                    if gp is None:
+                    if gp is None and not cfg.salesRules.allowMissingCost:
                         calc='Missing cost'
                 else:
+                    if gp is None:
+                        calc+=' · Missing cost allowed'
                     payout=cash(full*finish/net)-cash(full*start/net)
                     if state=='Payable' and credit:
                         calc+=f' · Settled by {credit} after OR {receipt or "payment"}'
@@ -707,8 +871,11 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
                     row['hiddenSM']=True
     for adj in adjustments:
         if adj['period']==period:
-            if customer_excluded(adj.get('customer','')) or adj['invoice'].strip().casefold() in excluded_docs:
-                notes.add('Excluded customer · adjustment withheld for '+adj['invoice'])
+            if invoice_exclusion(adj['invoice'],plan.salesRules):
+                notes.add('Excluded invoice · adjustment withheld for '+adj['invoice'])
+                continue
+            if customer_excluded(adj.get('customer',''),plan.salesRules) or adj['invoice'].strip().casefold() in excluded_docs:
+                notes.add('Excluded transaction · adjustment withheld for '+adj['invoice'])
                 continue
             row=rows.get(adj['agent'].upper())
             if row is None:
@@ -736,11 +903,14 @@ def report(policy, lines, period, adjustments=(), *, plans=None):
         pools.append([pool.name,pool.target,actual,pool.steps[-1][1],award])
     head=['Sales rep','Total RM',*parts,'Target','Sales','Achieved %','Earned %','Standard base','Pending RM','Excluded base','Adjustment']
     other_rows=[]
-    codes=set(other)|{code.upper() for code in plan.ignored}
+    codes=set(other)|({code.upper() for code in plan.ignored}-mapped_agents)
+    aliases={k.upper():v for k,v in plan.salesRules.agentLabels.items()}
     for code in sorted(codes-rows.keys()):
-        other_rows.append(dict(agent='UI 888' if code=='MAKNA' else code,name=code or 'Unassigned',sales=other.get(code,0),
+        source=', '.join(sorted(labels[code])) if code in labels else code
+        title=code if code in labels else aliases.get(code,code)
+        other_rows.append(dict(agent=source,name=title or 'Unassigned',sales=other.get(code,0),
                                salesOnly=True,salesLines=breakdown[('other',code)]))
-    return dict(period=period,excludedCustomers=EXCLUDED_CUSTOMERS,otherSales=sorted(other.items()),
+    return dict(period=period,excludedCustomers=plan.salesRules.excludedCustomers,otherSales=sorted(other.items()),
                 otherRows=other_rows,rows=list(rows.values()),notes=sorted(notes),pools=pools,
                 standardCollections=standard_collections,
                 policy=plan.model_dump(mode='json'),head=head,detailHead=DETAIL,parts=parts,
@@ -883,16 +1053,32 @@ def _targets(sheet, plan, label):
 def _eligibility(sheet, plan, label):
     sheet.section(f'{label}. Payment eligibility')
     sheet.line(f'Minimum gross margin is {plan.gp:g}%. Collect within {plan.window} calendar months of invoicing, including the last day.','text')
-    sheet.line('Full invoice settlement required. Receipts and credits clear the balance. Only the net amount earns commission.','text')
-    sheet.line('Unpaid and low-margin sales count toward targets. Check missing costs and disputed allocations.')
+    sheet.line('Full invoice settlement required. Receipts and credits clear the balance. Only the net amount earns commission.' if plan.full else 'Commission is released proportionally with each receipt.','text')
+    sheet.line('Advance payments require review.' if plan.salesRules.reviewAdvances else 'Matched advances apply on the invoice date.')
+    sheet.line('Missing costs bypass the margin check.' if plan.salesRules.allowMissingCost else 'Missing costs require review.')
+    sheet.line('Individual sales filters apply to replacement sales.' if plan.salesRules.countReplacementSales else 'Replacement sales excluded from individual targets.')
+    sheet.line('Unpaid and low-margin standard sales count toward targets. Check disputed allocations.')
     sheet.line('Credits reduce sales in the credit month. Only excess earned commission is reversed.')
     sheet.section(f'{plan.year} exclusions and rental products')
-    for title,codes in [('Excluded agent codes',plan.ignored),('Customers excluded from standard override',plan.noOverride),
+    for title,codes in [('Sales-only agent codes',plan.ignored),('Inactive reps',plan.salesRules.inactive),
+                        ('Exclude invoice numbers containing',plan.salesRules.excludedInvoiceText),
+                        ('Excluded products',plan.salesRules.excludedProducts),('Zero cost allowed',plan.salesRules.zeroCostProducts),('Customers excluded from standard override',plan.noOverride),
                         ('Rental products',plan.rentals),('Verify rental status',plan.uncertain)]:
         sheet.line(f"{title}   {', '.join(codes) or 'None'}",'text')
-    sheet.line('Excluded from sales achievement and all commissions · '+', '.join(EXCLUDED_CUSTOMERS))
+    sheet.line('Excluded from sales achievement and all commissions · '+', '.join(plan.salesRules.excludedCustomers))
     sheet.line('An excluded agent can still qualify the manager for a payout under a replacement rule.')
-    sheet.line('Override exclusions remove sales from the manager’s standard target calculation and payout.')
+    rules=plan.salesRules
+    for code,title in rules.agentLabels.items():
+        sheet.line(f'{code} · {title}','text')
+    sheet.line('Manager achievement uses principal rules.' if rules.groupByPrincipal else 'Manager achievement uses standard override sales.')
+    sheet.line('Group principals · '+', '.join(rules.groupPrincipals))
+    for title,filters in [('Individual targets',rules.repRules),('Manager targets',rules.groupRules),('Sales categories',rules.splits)]:
+        sheet.section(title+' · first match wins')
+        for f in filters:
+            action='Off' if not f.enabled else 'Separate' if isinstance(f,SalesSplit) else 'Include' if f.include else 'Exclude'
+            scope=' · '.join(k+' '+(', '.join(v) if isinstance(v,list) else str(v)) for k,v in f.model_dump().items()
+                            if v and k not in ('name','enabled','include'))
+            sheet.line(f'{action} · {f.name} · {scope}','text')
     sheet.line('See Special rules for conditions that apply only to specific agents, customers or products.')
     sheet.section(f'{plan.year} customer increases')
     if not plan.increases:
@@ -974,7 +1160,7 @@ def workbook(result, *, plans=None, history=None):
                         targets,eligibility,specials])
 
 
-def live_source(records, policy, period, current):
+def live_source(records, policy, period, current, plans=None):
     """Keep each OR allocation and each credit line once, regardless of SQL order."""
     lines, allocations, paid = {}, set(), defaultdict(int)
     months, notes, credit_ids = set(), set(), set()
@@ -1006,7 +1192,7 @@ def live_source(records, policy, period, current):
         if ident not in lines:
             line = dict(invoice=text(invoice),date=day,customer=text(customer),agent=text(agent).upper(),
                         line=key,item=text(item).upper(),principal=principal,
-                        net=num(net),cost=cost if (cost and cost>0) or (cost==0 and text(item).upper()=='COURIER') else None,payments=[],credits=[])
+                        net=num(net),cost=cost if cost is not None and cost>=0 else None,payments=[],credits=[])
             if len(extra)>2:
                 ledger,project,category=extra[2:]
                 line.update(ledger=text(ledger),project=text(project),category=text(category))
@@ -1028,6 +1214,8 @@ def live_source(records, policy, period, current):
             line['payments'].append((payment,value,ref))
     standalone=[]
     for ident,day,ref,customer,agent,item,principal,value,allocation in credits:
+        cfg=(plans or {}).get(int(day[:4]))
+        excluded=customer_excluded(customer,cfg.salesRules if cfg else None) or invoice_exclusion(ident[0],cfg.salesRules if cfg else SalesRules())
         line=lines.get(ident)
         if (line and line['customer'].casefold()==customer.casefold()
                 and day>=line['date'] and value and value>0):
@@ -1035,11 +1223,11 @@ def live_source(records, policy, period, current):
         elif agent and value and value>0:
             # A known sale return with no reliable original line affects net
             # sales on its own date. A chargeback needs a verifiable receipt.
-            standalone.append(dict(invoice='',line=allocation,creditOnly=ref,date=day,
+            standalone.append(dict(invoice='',originalInvoice=ident[0],line=allocation,creditOnly=ref,date=day,
                                    customer=customer,agent=agent,item=item,principal=principal,
                                    net=num(value),payments=[],credits=[],cost=None,live=True))
-            if day[:7]==until and not customer_excluded(customer):
+            if day[:7]==until and not excluded:
                 notes.add(f'{ref} · No linked invoice. Check commission reversal and agent assignment.')
-        elif not customer_excluded(customer):
+        elif not excluded:
             notes.add(f'{ref} · Cannot match credit to an invoice or sales agent. Review before payout.')
     return dict(months=sorted(months),lines=[*lines.values(),*standalone],notes=sorted(notes))

@@ -1,5 +1,6 @@
 import time, threading
 from zipfile import ZipFile
+import re
 from playwright.sync_api import sync_playwright, expect
 from preview import build_preview, sample_commission
 from commission import INACTIVE_REPS
@@ -194,11 +195,11 @@ with sync_playwright() as p:
  expect(page.locator('.pay-main tbody tr')).to_have_count(10)
  def check_agent_width():
   assert page.locator('.pay-main button').last.evaluate('''btn=>{
-   const original=btn.textContent, height=btn.offsetHeight;
+   const original=[...btn.childNodes], height=btn.offsetHeight;
    btn.textContent='NOT USED 000';
-   const fits=btn.offsetHeight===height && btn.scrollWidth<=btn.clientWidth &&
+   const fits=btn.offsetHeight<=height && btn.scrollWidth<=btn.clientWidth &&
     btn.getBoundingClientRect().right<=btn.parentElement.getBoundingClientRect().right;
-   btn.textContent=original;
+   btn.replaceChildren(...original);
    return fits;
   }''')
  check_agent_width()
@@ -304,6 +305,27 @@ with sync_playwright() as p:
  expect(editor.locator('.re-person').first).to_contain_text('4.25%')
  expect(editor.locator('.re-person').nth(1)).not_to_contain_text('4.25%')
  rule_click('Other rules')
+ rule_click('Exclusions & agent status')
+ markers=editor.get_by_label('Exclude invoice numbers containing',exact=True)
+ expect(markers).to_have_value('NPSI')
+ markers.fill('NPSI, TEST-INV')
+ editor.get_by_label('Excluded product codes',exact=True).fill('TEST-EX')
+ back_to_rules()
+ rule_click('Sales-only categories')
+ editor.locator('summary').filter(has_text='Sea Snake').click()
+ expect(editor.locator('details[open]').get_by_label('Product codes',exact=True)).to_have_value('MS 001')
+ rule_click('+ Add category')
+ editor.locator('#rules-pane > details').last.get_by_label(re.compile(r'^Name [0-9]+$')).fill('Sample category')
+ editor.locator('#rules-pane > details').last.get_by_label('Product codes',exact=True).fill('TEST-X')
+ back_to_rules()
+ rule_click('Manager sales rules')
+ expect(editor.get_by_label('Included principals')).to_be_visible()
+ back_to_rules()
+ rule_click('Individual sales rules')
+ rule_click('+ Add sales rule')
+ editor.locator('#rules-pane > details').last.locator('input').first.fill('Sample target rule')
+ editor.locator('#rules-pane > details').last.get_by_label('Product codes',exact=True).fill('TEST-Z')
+ back_to_rules()
  rule_click('Payment eligibility')
  editor.get_by_label('Minimum gross margin',exact=True).fill('12')
  back_to_rules()
@@ -326,6 +348,10 @@ with sync_playwright() as p:
  page.click('#manage-rules')
  page.select_option('#rules-year','2028')
  rule_click('Other rules')
+ rule_click('Exclusions & agent status')
+ expect(markers).to_have_value('NPSI, TEST-INV')
+ expect(editor.get_by_label('Excluded product codes',exact=True)).to_have_value('TEST-EX')
+ back_to_rules()
  rule_click('Equipment incentive')
  expect(editor.get_by_label('Sales rep amount',exact=True)).to_have_value('2.25')
  rule_click('Preview changes')

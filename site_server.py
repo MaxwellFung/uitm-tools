@@ -413,7 +413,7 @@ def json_result(data):
     return Response(json.dumps(data,default=number,allow_nan=False,separators=(',',':')),media_type='application/json')
 
 
-def get_receipts(policy,period,current,stage):
+def get_receipts(policy,period,current,stage,plans=None):
     from commission import live_source
     if is_demo():
         return commission_preview()[1],'Sample transactions'
@@ -438,7 +438,7 @@ def get_receipts(policy,period,current,stage):
                                ',ReferenceNo,RecordKind FROM dbo.UITMCommission2' if extended else
                                ' FROM dbo.UITMCommission1'))
             stage[0]='allocation'
-            source=live_source(cur,policy,period,current)
+            source=live_source(cur,policy,period,current,plans)
             if not classified:
                 source['notes'].append('Ledger and project codes unavailable. Check sales classifications before payout.')
             if not extended:
@@ -461,7 +461,7 @@ def build_commission(period,export,stage):
     if future:
         source,label=dict(lines=[]),'Targets only'
     else:
-        source,label=get_receipts(policy,period,current,stage)
+        source,label=get_receipts(policy,period,current,stage,plans)
         candidates=[m for m in source['months'] if m<=current and m in calendar]
         period=period or max(candidates,default=max((m for m in calendar if m<=current),default=calendar[0]))
     stage[0]='calculation'
@@ -486,18 +486,18 @@ def build_commission(period,export,stage):
 
 @app.get('/api/commission/rules',dependencies=[Depends(authorize_commission)])
 def rule_catalog(year:int|None=None,version:int|None=None):
-    from commission import initial_rules
+    from commission import AnnualRules,initial_rules
     with rules_lock:
         policy,plans,history,drafts,revision=rule_state()
         if version is not None:
             versions=history.get(year,[])
             if version==0 and year in initial_rules(policy):
                 if versions and 'original' in versions[0]:
-                    return versions[0]['original']
+                    return AnnualRules.model_validate(versions[0]['original']).model_dump(mode="json")
                 return initial_rules(policy)[year]
             if version<1 or version>len(versions):
                 raise HTTPException(404,'Version unavailable.')
-            return versions[version-1]['rules']
+            return AnnualRules.model_validate(versions[version-1]['rules']).model_dump(mode="json")
         return dict(plans=plans,drafts=drafts,revision=revision,current=commission_month(),
                     history={y:[v['at'] for v in versions] for y,versions in history.items()},
                     originals=list(initial_rules(policy)))
@@ -519,11 +519,12 @@ def preview_rules(policy,plans,candidate,period):
     if period>current or period not in [f'{y}-{m:02d}' for y in plans for m in range(1,13)]:
         raise HTTPException(422,'Choose a current or past month to compare.')
     year=int(period[:4])
-    source,label=get_receipts(policy,period,current,['preview'])
+    source,label=get_receipts(policy,period,current,['preview'],plans)
     def simulate(config):
         result=report(policy,source['lines'],period,source.get('adjustments',[]),plans=config)
         return dict(rows=[{k:row[k] for k in ('agent','name','target','rate','sales','total','pending','issues')}
-                          for row in result['rows']],notes=result['notes']+source.get('notes',[]),pools=result['pools'])
+                          for row in result['rows']],
+                    otherSales=result['otherSales'],notes=result['notes']+source.get('notes',[]),pools=result['pools'])
     # Compare the same transactions. Older invoices keep their original plans.
     before=simulate(plans)
     after=simulate({**plans,year:candidate.model_copy(update={'year':year})})

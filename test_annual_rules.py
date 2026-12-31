@@ -28,6 +28,117 @@ class AnnualTests(TestCase):
         self.plans[self.rules['year']]=AnnualRules.model_validate(self.rules)
         return report(self.policy,[dict(self.invoice,**changes)],month,plans=self.plans)
 
+    def test_optional_missing_cost_and_sales_only(self):
+        self.assertEqual(self.calculate(cost=None)['rows'][0]['total'],0)
+        self.rules['salesRules']['allowMissingCost']=True
+        self.assertEqual(self.calculate(cost=None)['rows'][0]['total'],3)
+        self.assertEqual(self.calculate(cost=99)['rows'][0]['total'],0)
+        self.rules['ignored'].append('A')
+        row=self.calculate()['rows'][0]
+        self.assertEqual((row['sales'],row['total']),(100,0))
+
+    def test_optional_replacement_sales(self):
+        self.rules['specials']=[dict(name='Demo bonus',products=['Demo'],rep=dict(kind='percent',value=1))]
+        self.assertEqual(self.calculate()['rows'][0]['sales'],0)
+        self.rules['salesRules']['countReplacementSales']=True
+        row=self.calculate()['rows'][0]
+        self.assertEqual((row['sales'],row['total']),(100,1))
+
+    def test_migration_and_explicit_clearing(self):
+        self.rules.pop('salesRules')
+        self.rules['full']=False
+        cfg=AnnualRules.model_validate(self.rules)
+        self.assertTrue(cfg.full)
+        self.assertTrue(cfg.salesRules.excludedCustomers)
+        self.rules=cfg.model_dump(mode='json')
+        self.rules['salesRules'].update(excludedCustomers=[],inactive=[],splits=[],repRules=[])
+        self.assertEqual(self.calculate(customer='B-T001')['rows'][0]['total'],3)
+        self.assertEqual(self.plans[2026].salesRules.splits,[])
+
+    def test_invoice_number_exclusion(self):
+        doc='XX-nPsI2604-004'
+        line=dict(self.invoice,invoice=doc,credits=[['2026-12-21',10,'NPSCN-1']])
+        extra=dict(line,line=2,agent='TENDER 999',item='MS 001',customer='C')
+        change=dict(invoice=doc,agent='A',period='2026-12',amount=11)
+        result=report(self.policy,[line,extra],'2026-12',[change],plans=self.plans)
+        for row in result['rows']:
+            self.assertEqual((row['sales'],row['total'],row['pending'],row['details']),(0,0,0,[]))
+            self.assertTrue(row['salesLines'])
+            self.assertTrue(all(x[-2:]==['Excluded invoice · NPSI',0] for x in row['salesLines']))
+        self.assertEqual(dict(result['otherSales'])['Sea Snake'],0)
+        self.assertEqual(result['pools'][0][2],0)
+        self.assertEqual(self.calculate(invoice='NPS-2',item='NPSI')['rows'][0]['total'],3)
+        self.assertEqual(self.calculate(invoice='',creditOnly='NPSCN-1',payments=[])['rows'][0]['sales'],-100)
+        self.rules['salesRules']['excludedInvoiceText']=[]
+        self.assertEqual(self.calculate(invoice=doc)['rows'][0]['total'],3)
+        self.rules['salesRules']['excludedInvoiceText']=['custom']
+        self.assertEqual(self.calculate(invoice='CUSTOM-1')['rows'][0]['sales'],0)
+
+    def test_sales_split_does_not_change_commission(self):
+        tender=dict(agent='TENDER 999',customer='C',item='MS 001')
+        first=self.calculate(**tender)
+        self.assertEqual(dict(first['otherSales']),{'Sea Snake':100})
+        self.rules['salesRules']['splits']=[]
+        second=self.calculate(**tender)
+        self.assertEqual(dict(second['otherSales']),{'TENDER 999':100})
+        self.assertEqual(first['rows'],second['rows'])
+        self.rules['salesRules']['excludedProducts']=['ms 001']
+        self.assertEqual(self.calculate(**tender)['rows'][-1]['total'],0)
+
+    def test_workbook_categories_keep_the_source_agent(self):
+        for code,customer,brand,item,name in [
+            ('TENDER 999','S-R025','DIAGAST','X','Chee San Diagast (Pharmaniaga Tender)'),
+            ('TENDER 999','KL-D003','','X','Chee San Diagast (PDN PK Range Tender)'),
+            ('TENDER 999','S-R025','DIAGAST','MS 001','Sea Snake'),
+            ('TENDER 999','Other','DIAGAST','X','Other tender'),
+            ('UI 888','KL-M011','BARD','X','MAKNA'),
+            ('UI 888','Other','Other','X','UI'),
+            ('NOT USED 000','Other','DIAGAST','90870','Qwalys equipment'),
+            ('SA 001','Other','','X','Sales Admin')]:
+            result=self.calculate(agent=code,customer=customer,principal=brand,item=item)
+            row,=[r for r in result['otherRows'] if r['sales']]
+            self.assertEqual((row['name'],row['agent'],row['sales']),(name,code,100))
+        self.rules['salesRules']['agentLabels']['SA 001']='Office'
+        self.assertIn('Office',[r['name'] for r in self.calculate(agent='SA 001')['otherRows']])
+
+    def test_rebilled_bard_products(self):
+        data=dict(agent='UI 888',customer='B-C006',principal='Bard',item='8808060')
+        self.assertEqual(dict(self.calculate(**data)['otherSales']),{'MAKNA':100})
+        for field in ('agent','principal','item'):
+            self.assertNotIn('MAKNA',dict(self.calculate(**dict(data,**{field:'OTHER'}))['otherSales']))
+        self.rules['salesRules']['splits'][0]['matchPairedAcrossCustomers']=False
+        self.assertEqual(dict(self.calculate(**data)['otherSales']),{'UI 888':100})
+
+    def test_excluded_product_still_required_for_settlement(self):
+        self.rules['salesRules']['excludedProducts']=['Other']
+        self.calculate()
+        extra=dict(self.invoice,item='Other',line=2,payments=[])
+        result=report(self.policy,[self.invoice,extra],'2026-12',plans=self.plans)
+        self.assertEqual([(r['sales'],r['total']) for r in result['rows']],[(100,0),(100,0)])
+
+    def test_target_filters_and_credit_exception(self):
+        sr=self.rules['salesRules']
+        sr.update(groupByPrincipal=True,groupPrincipals=[],groupRules=[
+            dict(name='Selected',agents=['A'],ledgers=['GL'],projects=['SUR'],include=True)])
+        sr['repRules']=[dict(name='Delivery',products=['Demo'],countCredits=True)]
+        result=self.calculate(ledger='GL',project='SUR',credits=[['2026-12-22',10,'CN']])
+        self.assertEqual([r['sales'] for r in result['rows']],[-10,90])
+        self.assertEqual(self.calculate(project='SUR')['rows'][-1]['sales'],0)
+        sr['repRules'][0]['enabled']=False
+        self.assertEqual(self.calculate()['rows'][0]['sales'],100)
+        sr['splits']=[dict(name='Unscoped')]
+        with self.assertRaises(ValidationError):self.calculate()
+
+    def test_receipt_timing_and_advance_review(self):
+        sr=self.rules['salesRules']
+        sr['reviewAdvances']=True
+        self.assertTrue(self.calculate(payments=[['2026-11-30',100]])['rows'][0]['issues'])
+        sr.update(reviewAdvances=False,settlement='receipts')
+        changes=dict(payments=[['2026-11-30',40],['2027-01-10',60]],credits=[['2027-02-10',10,'CN']])
+        rows=[self.calculate(m,**changes)['rows'][0] for m in ('2026-12','2027-01','2027-02')]
+        self.assertEqual([float(r['total']) for r in rows],[1.2,1.8,-0.3])
+        self.assertEqual(float(rows[0]['pending']),1.8)
+
     def test_personal_steps_and_later_collection(self):
         self.rules['people'][0]['bands']=[[0,0],[60,5],[120,8]]
         self.rules['people'][0]['targets'][11]=150
